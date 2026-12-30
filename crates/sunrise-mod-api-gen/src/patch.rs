@@ -1026,7 +1026,7 @@ pub(crate) fn replaceable_with_binding(
         }
     }
     if let Some(block) = &found.owner
-        && block.attrs.iter().any(|attr| attr.path().is_ident("cfg"))
+        && crate::source::conditional(&found.module, &block.attrs)
         && !crate::replace::client_gated(&block.attrs)
     {
         return Err("its `impl` is compiled only under a `cfg`".into());

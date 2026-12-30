@@ -405,7 +405,6 @@ struct Found<'a> {
     /// The module its target names it under: `module`, or for an inherent method below the
     /// game crate the module that declares its type ([`owner_module`]).
     named_in: String,
-    attrs: &'a [syn::Attribute],
     sig: &'a syn::Signature,
     body: &'a syn::Block,
     /// The `impl` it is a method of.
@@ -474,7 +473,7 @@ fn functions<'a>(
 ) {
     for item in items {
         match item {
-            Item::Mod(inline) if !mod_source::modules::gated(&inline.attrs) => {
+            Item::Mod(inline) if !source::conditional(module, &inline.attrs) => {
                 if let Some((_, inner)) = &inline.content
                     && !mod_source::modules::test_only(&inline.attrs)
                 {
@@ -495,7 +494,6 @@ fn functions<'a>(
                 out.push(Found {
                     module: module.to_owned(),
                     named_in: module.to_owned(),
-                    attrs: &function.attrs,
                     sig: &function.sig,
                     body: &function.block,
                     owner: None,
@@ -505,7 +503,7 @@ fn functions<'a>(
                 });
             }
             Item::Impl(block)
-                if (!mod_source::modules::gated(&block.attrs) || client_gated(&block.attrs))
+                if (!source::conditional(module, &block.attrs) || client_gated(&block.attrs))
                     && matches!(&*block.self_ty, Type::Path(ty) if ty.qself.is_none()) =>
             {
                 if !lifetimes_only(&block.generics) {
@@ -513,7 +511,8 @@ fn functions<'a>(
                 }
                 // Like a client-gated module, an impl gated on the client feature opts in by
                 // marking each method.
-                let opt_in = client_gated(&block.attrs);
+                let opt_in =
+                    source::conditional(module, &block.attrs) && client_gated(&block.attrs);
                 let (trait_name, resolved_trait) = match &block.trait_ {
                     Some((_, path, _)) => {
                         let Ok(resolved) = resolve_trait_impl(module, block, types, workspace)
@@ -551,7 +550,6 @@ fn functions<'a>(
                         out.push(Found {
                             module: module.to_owned(),
                             named_in: module.to_owned(),
-                            attrs: &method.attrs,
                             sig: &method.sig,
                             body: &method.block,
                             owner: Some(block),
@@ -593,7 +591,7 @@ fn inventory(
             Item::Mod(inline) => {
                 if let Some((_, inner)) = &inline.content {
                     let reason = inherited.or_else(|| {
-                        (mod_source::modules::gated(&inline.attrs)
+                        (source::conditional(module, &inline.attrs)
                             || mod_source::modules::test_only(&inline.attrs))
                         .then_some("conditional/test module")
                     });
@@ -609,9 +607,10 @@ fn inventory(
             }
             Item::Fn(function) => record(&function.attrs, &function.sig, inherited, counts),
             Item::Impl(block) => {
-                let opt_in = client_gated(&block.attrs);
+                let opt_in =
+                    source::conditional(module, &block.attrs) && client_gated(&block.attrs);
                 let reason = inherited.or_else(|| {
-                    if mod_source::modules::gated(&block.attrs) && !opt_in {
+                    if source::conditional(module, &block.attrs) && !opt_in {
                         Some("conditional impl")
                     } else if !lifetimes_only(&block.generics) {
                         Some("impl type/const generics")
@@ -942,21 +941,10 @@ pub(crate) fn stage_with_context(
     let game = layout.runtime.package_path(root);
     let mut crates = Vec::new();
     for domain in layout.domains {
-        let mut files = domain.files(root, true)?;
-        if crate::GameplayPackage::from_library(domain.key) == Some(crate::GameplayPackage::Client)
-        {
-            // Client builds can opt in to slots in modules gated only by the client feature.
-            files.extend(
-                domain
-                    .files(root, false)?
-                    .into_iter()
-                    .filter(|file| client_only(&file.cfg) && !file.included),
-            );
-        }
         crates.push(Crate {
             name: domain.key.into(),
             lib: domain.library(root)?,
-            files,
+            files: domain.built_files(root)?,
             marked_only: false,
             package: domain.package_path(root),
         });
@@ -1012,9 +1000,6 @@ pub(crate) fn stage_with_context(
         for file in &krate.files {
             let text = fs::read_to_string(&file.path)
                 .map_err(|e| format!("{}: {e}", file.path.display()))?;
-            if !file.cfg.is_empty() && !text.contains("replaceable") {
-                continue;
-            }
             let items = syn::parse_file(&text)
                 .map_err(|e| format!("{}: {e}", file.path.display()))?
                 .items;
@@ -1026,15 +1011,11 @@ pub(crate) fn stage_with_context(
             parsed.push((file, text, items));
         }
         for (file, text, items) in &parsed {
-            if !krate.marked_only && file.cfg.is_empty() {
+            if !krate.marked_only {
                 inventory(&file.module, items, &types, workspace, None, &mut counts);
             }
             let mut found = Vec::new();
             functions(&file.module, items, &types, workspace, &mut found);
-            if !file.cfg.is_empty() {
-                found.retain(|function| source::marker(function.attrs, "replaceable").is_some());
-                *counts.entry("eligible").or_default() += found.len();
-            }
             if krate.marked_only {
                 for found in &mut found {
                     let target = crate::functions::key(&found.target());
@@ -1173,7 +1154,7 @@ fn client_slot_package(name: &str) -> bool {
 
 #[cfg(test)]
 #[test]
-fn client_feature_modules_stage_only_marked_methods() {
+fn the_client_feature_does_not_make_client_functions_conditional() {
     let tree = tempfile::tempdir().unwrap();
     let root = tree.path();
     const CLIENT: source::GameDomain = crate::GAMEPLAY_LAYOUT.domains[2];
@@ -1199,11 +1180,10 @@ fn client_feature_modules_stage_only_marked_methods() {
             package.join(format!("src/game/{name}.rs")),
             format!(
                 "use super::ClientGame;
-                 impl ClientGame {{
-                     #[sunrise_mod_api_macros::replaceable]
-                     fn {name}(&mut self) {{}}
-                     fn {name}_helper(&mut self) {{}}
-                 }}"
+                 #[cfg(feature = \"client\")]
+                 impl ClientGame {{ fn {name}(&mut self) {{}} }}
+                 #[cfg(feature = \"extra\")]
+                 impl ClientGame {{ fn {name}_extra(&mut self) {{}} }}"
             ),
         )
         .unwrap();
