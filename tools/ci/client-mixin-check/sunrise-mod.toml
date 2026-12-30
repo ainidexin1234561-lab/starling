@@ -5,7 +5,6 @@ description = "Two client functions a build without client slots refuses: the 3D
 authors = []
 api = "0.2"
 side = "client"
-capabilities = []
 
 [native]
 game = "26.3"
