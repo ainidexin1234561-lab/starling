@@ -145,7 +145,7 @@ jobs:
           rsync -a --delete --exclude .git --exclude target "$staged/" ./
           ls functions.json internals.json loops.json
       - name: The game build native mods are made for
-        # 0.9.4 is 0.9.3 with the launcher's messages, nothing of the mod API: it keeps the store's mods for 0.9.3.
+        # 0.9.5 is 0.9.3 with the launcher's messages, nothing of the mod API: it keeps the store's mods for 0.9.3.
         env:
           GAME_BUILD_ID: ${{ inputs.game_build_id || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}
         run: |
@@ -239,10 +239,3 @@ jobs:
             target/android/StarlingVisuals.zip \
             --title "Starling $GITHUB_REF_NAME" --notes-file packaging/android/release-notes.md \
             --latest
-      # The release's game with the sets of native-mods/prebuilt.txt (a release made with this token
-      # starts no other workflow by itself; a dispatch does).
-      - name: Build its native mods
-        if: env.RELEASE_BUILD == 'true' && startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run native-mods.yml -R "$GITHUB_REPOSITORY" --ref starling -f version="${GITHUB_REF_NAME#v}"
