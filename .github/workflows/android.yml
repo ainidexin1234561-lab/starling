@@ -44,7 +44,7 @@ on:
         type: boolean
         default: true
       game_build_id:
-        description: The game build the APK names to native mods (a full commit; empty, this one). A fix outside the mod API keeps the store's libraries of that build
+        description: The game build the APK names to native mods (a full commit; empty, 0.9.3's). A fix outside the mod API keeps the store's libraries of that build
         type: string
         default: ''
       online:
@@ -145,9 +145,9 @@ jobs:
           rsync -a --delete --exclude .git --exclude target "$staged/" ./
           ls functions.json internals.json loops.json
       - name: The game build native mods are made for
-        if: inputs.game_build_id != ''
+        # 0.9.4 is 0.9.3 with the launcher's messages, nothing of the mod API: it keeps the store's mods for 0.9.3.
         env:
-          GAME_BUILD_ID: ${{ inputs.game_build_id }}
+          GAME_BUILD_ID: ${{ inputs.game_build_id || 'e8f7d1528fd3384287110e52b62f770e0bae0df6' }}
         run: |
           [[ "$GAME_BUILD_ID" =~ ^[0-9a-f]{40}$ ]] || { echo "Not a full commit: $GAME_BUILD_ID"; exit 1; }
           echo "SUNRISE_GAME_BUILD_ID=$GAME_BUILD_ID" >> "$GITHUB_ENV"
