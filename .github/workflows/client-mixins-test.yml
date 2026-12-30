@@ -1,0 +1,97 @@
+name: client mixins test
+# Only on the test branch: an arm64 Preview APK with slots in the client's functions, and a mod with client mixins
+# built for it. Nothing is published.
+on:
+  push:
+    branches: [teste-mixin-cliente]
+permissions:
+  contents: read
+concurrency:
+  group: client-mixins-test
+  cancel-in-progress: true
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: 1
+jobs:
+  generator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tools/ci/rustup_install.sh --profile minimal
+      - run: cargo test -p sunrise-mod-api-gen
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '25' }
+      - name: Android tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;35.0.0" "platforms;android-36" "ndk;28.2.13676358" > /dev/null
+          bash tools/ci/rustup_install.sh --profile minimal --component rust-src --target aarch64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: android-arm64-v8a, save-if: false }
+      - name: The debug key
+        env:
+          KEYSTORE: ${{ secrets.STARLING_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p target/android
+          echo "$KEYSTORE" | base64 -d > target/android/debug.keystore
+      - name: Pack the test mod
+        run: |
+          python3 - <<'P'
+          import os, pathlib, re, zipfile
+          pin = re.search(r'"([0-9a-f]{40})"', pathlib.Path('crates/sunrise-mod-package/src/mixins_tool.rs').read_text()).group(1)
+          src, out = pathlib.Path('tools/ci/client-mixin-check'), pathlib.Path(os.environ['RUNNER_TEMP'], 'client_mixin_check.smod')
+          with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+              for f in sorted(p for p in src.rglob('*') if p.is_file()):
+                  b = f.read_bytes()
+                  if f.name == 'sunrise-mod.toml':
+                      b = b.replace(b'"HEAD"', f'"{os.environ["GITHUB_SHA"]}"'.encode()).replace(b'"MIXINS"', f'"{pin}"'.encode())
+                  z.writestr(f.relative_to(src).as_posix(), b)
+          P
+      - name: The staged game
+        run: |
+          staged=$(python3 tools/prebuilt_game.py stage "$RUNNER_TEMP/staging" --widen | tail -1)
+          rsync -a --delete --exclude .git --exclude target "$staged/" ./
+          python3 - <<'P'
+          import collections, json
+          d = json.load(open('functions.json'))
+          for table in ('functions', 'refused'):
+              print(table, collections.Counter(k.lstrip('<').split('::')[0] for k in d[table]).most_common(4))
+          P
+      - name: The mixin tool and the game's libraries
+        run: |
+          CARGO_TARGET_DIR=target/host-tools cargo build -q --release -p sunrise-native-build --bin sunrise-android-patch
+          SUNRISE_ANDROID_PATCH_HOME=$PWD/.android-patch-home target/host-tools/release/sunrise-android-patch --tool
+          python3 tools/android_native_sdk.py prepare
+          echo "SUNRISE_GAME_BUILD_ID=$GITHUB_SHA" >> "$GITHUB_ENV"
+      - name: The APK
+        env:
+          RUSTFLAGS: -C prefer-dynamic
+          SUNRISE_ANDROID_KEY_ALIAS: horizon-debug
+        run: python packaging/android/build_apk.py --abi arm64-v8a --profile quick --preview
+      - uses: actions/upload-artifact@v4
+        with:
+          name: starling-apk-arm64-v8a
+          path: target/android/starling-*.apk
+          if-no-files-found: error
+      - name: The mod
+        env:
+          RUSTFLAGS: -C prefer-dynamic
+        run: |
+          export SUNRISE_UNSTAGED_SOURCE=$RUNNER_TEMP/staging/stage-in
+          export SUNRISE_ANDROID_PATCH=$PWD/target/host-tools/release/sunrise-android-patch
+          export SUNRISE_ANDROID_PATCH_HOME=$PWD/.android-patch-home
+          python3 tools/android_native_sdk.py mods "$RUNNER_TEMP/mods" "$RUNNER_TEMP/client_mixin_check.smod" --profile quick --abi arm64-v8a
+          cp "$RUNNER_TEMP/client_mixin_check.smod" "$RUNNER_TEMP/mods/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-mixin-check
+          path: ${{ runner.temp }}/mods
+          include-hidden-files: true
+          if-no-files-found: error

@@ -1,0 +1,27 @@
+id = "client_mixin_check"
+name = "Client mixin check"
+version = "0.1.0"
+description = "Two client functions a build without client slots refuses: the 3D crosshair always shows and the vignette never does."
+authors = []
+api = "0.2"
+side = "client"
+capabilities = []
+
+[native]
+game = "26.3"
+sunrise = "HEAD"
+mixins = "MIXINS"
+
+[[native.mixin]]
+id = "crosshair"
+target = "sunrise_client_gameplay::game::client_side::debug_keys::crate::game::ClientGame<'_>::debug_crosshair"
+kind = "RETURN"
+helper = "src/mixins/crosshair.rs"
+bindings = [{ name = "shown", ty = "bool", value = "$value" }]
+
+[[native.mixin]]
+id = "vignette"
+target = "sunrise_client_gameplay::game::client_side::shader_packs::crate::game::ClientGame<'_>::vignette_shown"
+kind = "RETURN"
+helper = "src/mixins/vignette.rs"
+bindings = [{ name = "shown", ty = "bool", value = "$value" }]
