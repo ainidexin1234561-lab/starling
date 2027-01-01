@@ -136,7 +136,7 @@ The prepared files land in the gitignored `.local/sunrise-client/26.3`. Zip that
 
 本分支把 Starling v0.9.4 的界面文本汉化为简体中文，只改语言文件、Android 字符串资源、CI 工作流与文档，不含任何 Mojang 游戏文件。改动清单、译文来源（旧汉化 `wenrongxx/starling-zh-cn` `v0.9.0-zh-cn.21` 与 JEI 官方中文）及许可署名见 [docs/zh-cn-translation.md](docs/zh-cn-translation.md)。
 
-- **GitHub Actions 构建**：运行 `.github/workflows/android-zh-cn.yml`（`android-zh-cn`，`ubuntu-latest`），只编 arm64-v8a 的 Preview APK；产物在本次运行的 Artifacts 中，名为 `starling-zh-cn-arm64-v8a-apk`（保留 30 天）。支持手动触发（workflow_dispatch）、向 `zh-cn-v0.9.4` 分支 push 和 PR 触发。
+- **GitHub Actions 构建**：先在 Actions 页启用 fork 的工作流。可直接运行上游自带的 `android` 工作流并选择 `zh-cn-v0.9.4` 分支（4 个架构都编，arm64 产物名为 `starling-apk-arm64-v8a`）；也可以把 `docs/android-zh-cn.workflow.yml` 的内容新建为 `.github/workflows/android-zh-cn.yml` 后运行 `android-zh-cn`（只编 arm64-v8a，产物名为 `starling-zh-cn-arm64-v8a-apk`，保留 30 天）。
 - **本地构建**（需要 Rust 1.95+ 且含 `aarch64-linux-android` target 与 `rust-src`、`cargo-ndk 3.5.4`、Android SDK 的 build-tools 35.0.0 / platform 36 / NDK 28.2.13676358、JDK 25、Python 3.10+）：
 
 ```sh
