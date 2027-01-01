@@ -104,7 +104,7 @@ pub fn start(resources: PathBuf) {
     // Asked for now, while the game is in front: Android refuses it from the background. Without
     // it a player who left the app during the minutes this takes on a slow phone came back to a
     // closed game, to prepare from the start.
-    let working = crate::accounts::KeepWorking::new("prepare", "Preparing the game files");
+    let working = crate::accounts::KeepWorking::new("prepare", "正在准备游戏文件");
     let spawned = std::thread::Builder::new()
         .name("preparer".into())
         .spawn(move || {

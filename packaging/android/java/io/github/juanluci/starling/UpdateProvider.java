@@ -53,7 +53,7 @@ public final class UpdateProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (!"r".equals(mode)) throw new FileNotFoundException("Read-only provider");
+        if (!"r".equals(mode)) throw new FileNotFoundException("只读提供程序");
         return ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 

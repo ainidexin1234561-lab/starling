@@ -327,15 +327,15 @@ pub fn acknowledge_play(private: &Path) {
 pub fn play(installed: bool) -> Result<(), String> {
     let marker = sunrise_client::logging::private_home().join(PLAY);
     std::fs::write(&marker, b"")
-        .map_err(|error| format!("Could not save the launch request. {error}"))?;
+        .map_err(|error| format!("无法保存启动请求。{error}"))?;
     let message = if installed {
-        sunrise_client::lang::get_or("starling.restart.play", "Starting Starling…")
+        sunrise_client::lang::get_or("starling.restart.play", "正在启动 Starling…")
     } else {
-        sunrise_client::lang::get_or("starling.restart.setup", "Opening setup…")
+        sunrise_client::lang::get_or("starling.restart.setup", "正在打开设置向导…")
     };
     if !crate::android::call_restart(&message) {
         let _ = std::fs::remove_file(marker);
-        return Err("Android could not start Starling. Try again.".into());
+        return Err("Android 无法启动 Starling，请重试。".into());
     }
     Ok(())
 }
@@ -405,10 +405,6 @@ pub fn run(app: AndroidApp, home: PathBuf) {
     use winit::event_loop::EventLoop;
     use winit::platform::android::EventLoopBuilderExtAndroid;
     backend::initialize(home.clone());
-    // The launcher's process never reaches the game's entry, which loads the language: an account
-    // error showed its key (#1464). English, as the launcher's own text is.
-    sunrise_game_data::lang::install_crate_files(sunrise_hooks::lang::engine::all());
-    sunrise_game_data::lang::set(sunrise_game_data::lang::Language::load(&[], "en_us"));
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     notices::fetch(sunrise_client::logging::private_home());
     let mut launcher = launcher::Launcher::new(home);
