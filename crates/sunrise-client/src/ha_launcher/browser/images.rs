@@ -75,43 +75,61 @@ pub fn fetch(home: &Path, url: &str, size: u32) -> Result<PathBuf, String> {
     if let Some(why) = refuse(url) {
         return Err(format!("{url}: {why}"));
     }
-    let mut request = super::download::agent(url).get(url);
-    if cached {
-        let tags = fs::read_to_string(validators(&target)).unwrap_or_default();
-        let mut tags = tags.lines();
-        if let Some(etag) = tags.next().filter(|t| !t.is_empty()) {
-            request = request.set("If-None-Match", etag);
+    let mut last = String::new();
+    for candidate in starling_account::mirror::candidates(url) {
+        let mut request = super::download::agent(&candidate).get(&candidate);
+        if cached {
+            let tags = fs::read_to_string(validators(&target)).unwrap_or_default();
+            let mut tags = tags.lines();
+            if let Some(etag) = tags.next().filter(|t| !t.is_empty()) {
+                request = request.set("If-None-Match", etag);
+            }
+            if let Some(modified) = tags.next().filter(|t| !t.is_empty()) {
+                request = request.set("If-Modified-Since", modified);
+            }
         }
-        if let Some(modified) = tags.next().filter(|t| !t.is_empty()) {
-            request = request.set("If-Modified-Since", modified);
+        let response = match request.call() {
+            Ok(response) => response,
+            Err(error) => {
+                last = format!("{url}: {error}");
+                continue;
+            }
+        };
+        if cached && response.status() == 304 {
+            // Unchanged: fresh for another while.
+            let _ = fs::File::options()
+                .write(true)
+                .open(&target)
+                .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+            return Ok(target);
+        }
+        let tags = format!(
+            "{}\n{}\n",
+            response.header("ETag").unwrap_or_default(),
+            response.header("Last-Modified").unwrap_or_default()
+        );
+        let mut bytes = Vec::new();
+        if let Err(error) = response
+            .into_reader()
+            .take(MAX_DOWNLOAD + 1)
+            .read_to_end(&mut bytes)
+        {
+            last = format!("{url}: {error}");
+            continue;
+        }
+        if bytes.len() as u64 > MAX_DOWNLOAD {
+            last = format!("{url}: larger than {} MB", MAX_DOWNLOAD >> 20);
+            continue;
+        }
+        match store(home, url, size, &bytes) {
+            Ok(stored) => {
+                let _ = fs::write(validators(&stored), tags);
+                return Ok(stored);
+            }
+            Err(error) => last = error,
         }
     }
-    let response = request.call().map_err(|e| format!("{url}: {e}"))?;
-    if cached && response.status() == 304 {
-        // Unchanged: fresh for another while.
-        let _ = fs::File::options()
-            .write(true)
-            .open(&target)
-            .and_then(|f| f.set_modified(std::time::SystemTime::now()));
-        return Ok(target);
-    }
-    let tags = format!(
-        "{}\n{}\n",
-        response.header("ETag").unwrap_or_default(),
-        response.header("Last-Modified").unwrap_or_default()
-    );
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(MAX_DOWNLOAD + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("{url}: {e}"))?;
-    if bytes.len() as u64 > MAX_DOWNLOAD {
-        return Err(format!("{url}: larger than {} MB", MAX_DOWNLOAD >> 20));
-    }
-    let stored = store(home, url, size, &bytes)?;
-    let _ = fs::write(validators(&stored), tags);
-    Ok(stored)
+    Err(last)
 }
 
 /// Decodes `bytes`, scales them to fit `size` and writes the PNG.

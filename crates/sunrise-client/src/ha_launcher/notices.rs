@@ -63,32 +63,52 @@ pub fn fetch(private: PathBuf) {
 
 fn download(source: &str) -> Result<String, String> {
     use std::io::Read;
-    let agent = super::proxy::agent(
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(15))
-            .redirects(0),
-        source,
-    )
-    .build();
-    let response = agent.get(source).call().map_err(|e| e.to_string())?;
-    if response.status() != 200 {
-        return Err(format!("{source}: status {}", response.status()));
+    let mut last = String::new();
+    for candidate in starling_account::mirror::candidates(source) {
+        let agent = super::proxy::agent(
+            ureq::AgentBuilder::new().timeout(Duration::from_secs(15)),
+            &candidate,
+        )
+        .build();
+        let response = match agent.get(&candidate).call() {
+            Ok(response) => response,
+            Err(error) => {
+                last = format!("{source}: {error}");
+                continue;
+            }
+        };
+        if response.status() != 200 {
+            last = format!("{source}: status {}", response.status());
+            continue;
+        }
+        let mut text = String::new();
+        if let Err(error) = response
+            .into_reader()
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut text)
+        {
+            last = format!("{source}: {error}");
+            continue;
+        }
+        if text.len() as u64 > MAX_BYTES {
+            last = format!("{source}: too big");
+            continue;
+        }
+        // A captive portal's page is not the file: the one kept stays.
+        let file: Value = match serde_json::from_str(&text) {
+            Ok(file) => file,
+            Err(error) => {
+                last = format!("{source}: {error}");
+                continue;
+            }
+        };
+        if !file["notices"].is_array() {
+            last = format!("{source}: not a notices file");
+            continue;
+        }
+        return Ok(text);
     }
-    let mut text = String::new();
-    response
-        .into_reader()
-        .take(MAX_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    if text.len() as u64 > MAX_BYTES {
-        return Err(format!("{source}: too big"));
-    }
-    // A captive portal's page is not the file: the one kept stays.
-    let file: Value = serde_json::from_str(&text).map_err(|e| format!("{source}: {e}"))?;
-    if !file["notices"].is_array() {
-        return Err(format!("{source}: not a notices file"));
-    }
-    Ok(text)
+    Err(last)
 }
 
 /// The messages to show at this start.

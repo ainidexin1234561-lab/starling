@@ -26,6 +26,10 @@ pub unsafe extern "C" fn starling_on_create(
 /// android-activity's entry point calls it on the game's thread.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
+    // 中文版：启动器进程和游戏进程共用这一次入口。这里先注册语言文件和引擎部件；
+    // 启动器进程不会走到 `install_platform`，否则它对 `starling.account.error.*` 等 key 的
+    // `lang::get` 只能拿到英文 key 本身。
+    register_parts();
     sunrise_client::android::main(app, install_platform, start);
 }
 
@@ -34,7 +38,6 @@ fn android_main(app: AndroidApp) {
 /// render points. The phone starts the engine from here instead of through `main_with`; without
 /// these the game stops at its first mod guard ("engine platform socket is not installed").
 fn install_platform() -> Result<(), String> {
-    register_parts();
     provide_pads();
     // Starling: a pack's recipe file of an unregistered serializer is left out, not the world.
     sunrise_client::crafting::LENIENT_RECIPE_FILES

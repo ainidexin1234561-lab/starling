@@ -147,30 +147,36 @@ pub fn search(
 /// format, and Starling converts these. Only Iris's and OptiFine's: what Modrinth files as a shader
 /// for the other loaders is no pack the game can read.
 fn modrinth_shader_packs(text: &str, offset: usize, limit: usize) -> Result<Vec<Project>, String> {
-    let mut request = ureq::AgentBuilder::new()
+    let agent = ureq::AgentBuilder::new()
         .user_agent(USER_AGENT)
         .timeout_connect(std::time::Duration::from_secs(15))
         .timeout_read(std::time::Duration::from_secs(30))
-        .build()
-        .get(MODRINTH_API)
-        .query(
-            "facets",
-            r#"[["project_type:shader"],["categories:iris","categories:optifine"]]"#,
-        )
-        .query("offset", &offset.to_string())
-        .query("limit", &limit.clamp(1, 100).to_string());
+        .build();
     let text = text.trim();
-    request = if text.is_empty() {
-        request.query("index", "downloads")
-    } else {
-        request.query("query", text)
-    };
-    let found: Value = request
-        .call()
-        .map_err(|e| format!("Modrinth: {e}"))?
-        .into_json()
-        .map_err(|e| format!("Modrinth: {e}"))?;
-    Ok(shader_hits(&found))
+    let mut last = String::new();
+    for candidate in crate::browser::mirror::candidates(MODRINTH_API) {
+        let mut request = agent
+            .get(&candidate)
+            .query(
+                "facets",
+                r#"[["project_type:shader"],["categories:iris","categories:optifine"]]"#,
+            )
+            .query("offset", &offset.to_string())
+            .query("limit", &limit.clamp(1, 100).to_string());
+        request = if text.is_empty() {
+            request.query("index", "downloads")
+        } else {
+            request.query("query", text)
+        };
+        match request.call() {
+            Ok(response) => match response.into_json::<Value>() {
+                Ok(found) => return Ok(shader_hits(&found)),
+                Err(error) => last = format!("Modrinth: {error}"),
+            },
+            Err(error) => last = format!("Modrinth: {error}"),
+        }
+    }
+    Err(last)
 }
 
 /// The shader packs of a Modrinth search's answer.

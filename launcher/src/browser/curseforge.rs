@@ -3,7 +3,7 @@
 //! `SUNRISE_CURSEFORGE_API_KEY` in the environment, else the same variable when the launcher was
 //! built (the release workflow passes the repository secret). Files carry SHA-1 and MD5; the
 //! download is checked against the SHA-1.
-use super::{modrinth::encode, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME};
+use super::{FileRef, GAME, Kind, Project, Query, Source, SourceId, Version, modrinth::encode};
 use serde_json::Value;
 
 const API: &str = "https://api.curseforge.com/v1";
@@ -56,19 +56,32 @@ impl CurseForge {
     }
 
     fn get(&self, url: &str) -> Result<Value, String> {
-        let response = super::download::agent(url)
-            .get(url)
-            .set("x-api-key", &self.key)
-            .set("Accept", "application/json")
-            .call()
-            .map_err(|e| match e {
-                ureq::Error::Status(403, _) => "CurseForge refused the launcher's API key.".into(),
-                ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
-                ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
-            })?;
-        response
-            .into_json()
-            .map_err(|e| format!("CurseForge's answer wasn't readable: {e}"))
+        let mut last = String::new();
+        for candidate in super::mirror::candidates(url) {
+            let response = match super::download::agent(&candidate)
+                .get(&candidate)
+                .set("x-api-key", &self.key)
+                .set("Accept", "application/json")
+                .call()
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    last = match error {
+                        ureq::Error::Status(403, _) => {
+                            "CurseForge refused the launcher's API key.".into()
+                        }
+                        ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
+                        ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
+                    };
+                    continue;
+                }
+            };
+            match response.into_json::<Value>() {
+                Ok(value) => return Ok(value),
+                Err(error) => last = format!("CurseForge's answer wasn't readable: {error}"),
+            }
+        }
+        Err(last)
     }
 }
 

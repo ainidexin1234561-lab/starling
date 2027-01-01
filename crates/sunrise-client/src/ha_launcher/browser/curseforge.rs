@@ -56,19 +56,32 @@ impl CurseForge {
     }
 
     fn get(&self, url: &str) -> Result<Value, String> {
-        let response = super::download::agent(url)
-            .get(url)
-            .set("x-api-key", &self.key)
-            .set("Accept", "application/json")
-            .call()
-            .map_err(|e| match e {
-                ureq::Error::Status(403, _) => "CurseForge refused the launcher's API key.".into(),
-                ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
-                ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
-            })?;
-        response
-            .into_json()
-            .map_err(|e| format!("CurseForge's answer wasn't readable: {e}"))
+        let mut last = String::new();
+        for candidate in starling_account::mirror::candidates(url) {
+            let response = match super::download::agent(&candidate)
+                .get(&candidate)
+                .set("x-api-key", &self.key)
+                .set("Accept", "application/json")
+                .call()
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    last = match error {
+                        ureq::Error::Status(403, _) => {
+                            "CurseForge refused the launcher's API key.".into()
+                        }
+                        ureq::Error::Status(code, _) => format!("CurseForge answered {code}."),
+                        ureq::Error::Transport(t) => format!("No connection to CurseForge: {t}"),
+                    };
+                    continue;
+                }
+            };
+            match response.into_json::<Value>() {
+                Ok(value) => return Ok(value),
+                Err(error) => last = format!("CurseForge's answer wasn't readable: {error}"),
+            }
+        }
+        Err(last)
     }
 }
 

@@ -78,41 +78,53 @@ pub fn install(
 }
 
 /// The archive into `path`, through a `.part` file, checked as it streams; tried again from the
-/// start when the network drops ([`crate::files::retrying`]).
+/// start when the network drops (`crate::files::retrying_n`). Every mirror candidate from
+/// [`crate::mirror::candidates`] is tried in order; the official URL is the last one.
 fn fetch(
     runtime: &Runtime,
     path: &Path,
     progress: &dyn Fn(u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    crate::files::retrying(|| fetch_once(runtime, path, progress, cancelled))
+    let candidates = crate::mirror::candidates(runtime.url);
+    let total = candidates.len();
+    let mut last = String::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let result = crate::files::retrying_n(crate::files::candidate_tries(index, total), || {
+            fetch_once(runtime, candidate, path, progress, cancelled)
+        });
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) if error == "Stopped." || cancelled() => return Err(error),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 fn fetch_once(
     runtime: &Runtime,
+    url: &str,
     path: &Path,
     progress: &dyn Fn(u64, u64),
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), Failure> {
     const NAME: &str = "the Java runtime";
-    let response = crate::files::agent()
-        .get(runtime.url)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => {
-                if crate::files::may_pass(code) {
-                    Failure::Again(format!(
-                        "GitHub refused {NAME} ({code}). Try again in a few minutes."
-                    ))
-                } else {
-                    Failure::Final(format!("GitHub refused {NAME} ({code})."))
-                }
+    let response = crate::files::agent().get(url).call().map_err(|e| match e {
+        ureq::Error::Status(code, _) => {
+            if crate::files::may_pass(code) {
+                Failure::Again(format!(
+                    "GitHub refused {NAME} ({code}). Try again in a few minutes."
+                ))
+            } else {
+                Failure::Final(format!("GitHub refused {NAME} ({code})."))
             }
-            ureq::Error::Transport(t) => Failure::Again(format!(
-                "Could not download {NAME} ({}). Check your internet connection.",
-                crate::transport_detail(&t)
-            )),
-        })?;
+        }
+        ureq::Error::Transport(t) => Failure::Again(format!(
+            "Could not download {NAME} ({}). Check your internet connection.",
+            crate::transport_detail(&t)
+        )),
+    })?;
     let disk = |e: String| Failure::Final(e);
     let mut part = path.as_os_str().to_owned();
     part.push(".part");

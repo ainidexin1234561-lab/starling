@@ -32,11 +32,11 @@ enum Block {
 
 /// The ores, how often in a thousand blocks of rock, and their colour.
 const ORES: [(&str, u32, u32); 5] = [
-    ("Coal", 70, color::hex(0x17181c, 255)),
-    ("Iron", 45, color::hex(0xd8af93, 255)),
-    ("Gold", 20, color::hex(0xfcee4b, 255)),
-    ("Redstone", 30, color::hex(0xe02020, 255)),
-    ("Diamond", 8, color::hex(0x5decf5, 255)),
+    ("煤炭", 70, color::hex(0x17181c, 255)),
+    ("铁", 45, color::hex(0xd8af93, 255)),
+    ("金", 20, color::hex(0xfcee4b, 255)),
+    ("红石", 30, color::hex(0xe02020, 255)),
+    ("钻石", 8, color::hex(0x5decf5, 255)),
 ];
 
 struct Cell {

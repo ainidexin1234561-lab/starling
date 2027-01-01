@@ -441,7 +441,7 @@ pub(super) fn restart() {
     #[cfg(target_os = "android")]
     crate::android::restart_app_saying(&sunrise_client::lang::get_or(
         "starling.restart.world_mods",
-        "Opening the world with its mods…",
+        "正在启用该世界的模组并打开世界…",
     ));
     #[cfg(not(target_os = "android"))]
     {

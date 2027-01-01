@@ -69,17 +69,27 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// A repository's latest release, as GitHub's API serves it.
+/// A repository's latest release, as GitHub's API serves it. Mirror candidates are tried in
+/// order, the official URL last; the JSON has to parse from whichever answers.
 fn latest(url: &str, current: &str) -> Result<serde_json::Value, String> {
-    let text = ureq::get(url)
-        .set("User-Agent", &format!("Starling/{current}"))
-        .set("Accept", "application/vnd.github+json")
-        .timeout(Duration::from_secs(15))
-        .call()
-        .map_err(|e| e.to_string())?
-        .into_string()
-        .map_err(|e| e.to_string())?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    let mut last = String::new();
+    for candidate in sunrise_client::mirror::candidates(url) {
+        let text = ureq::get(&candidate)
+            .set("User-Agent", &format!("Starling/{current}"))
+            .set("Accept", "application/vnd.github+json")
+            .timeout(Duration::from_secs(15))
+            .call()
+            .map_err(|e| e.to_string())
+            .and_then(|response| response.into_string().map_err(|e| e.to_string()));
+        match text {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(value) => return Ok(value),
+                Err(error) => last = error.to_string(),
+            },
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 /// The newest Starling release on GitHub, when it is newer than `current` and has its APK: every
@@ -111,55 +121,79 @@ fn download(
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
     };
     if !ok(&release.name) || !release.url.starts_with("https://") {
-        return Err(format!(
-            "the release's APK is named oddly: {}",
-            release.name
-        ));
+        return Err(format!("更新包的 APK 文件名异常：{}", release.name));
     }
     let dir = updates();
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let part = dir.join(format!("{}.part", release.name));
     // No limit on the whole download (a slow network), only on each wait.
-    let response = ureq::AgentBuilder::new()
+    let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(30))
-        .build()
-        .get(&release.url)
-        .call()
-        .map_err(|e| e.to_string())?;
-    let total = response
-        .header("Content-Length")
-        .and_then(|l| l.parse().ok())
-        .unwrap_or(release.size);
-    shared.lock().unwrap_or_else(PoisonError::into_inner).total = total;
-    let mut body = response.into_reader();
-    let mut file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 256 * 1024];
-    let mut done = 0;
-    loop {
+        .build();
+    let mut last = String::new();
+    for candidate in sunrise_client::mirror::candidates(&release.url) {
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled.".into());
         }
-        let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+        let response = match agent.get(&candidate).call() {
+            Ok(response) => response,
+            Err(error) => {
+                last = error.to_string();
+                continue;
+            }
+        };
+        let total = response
+            .header("Content-Length")
+            .and_then(|l| l.parse().ok())
+            .unwrap_or(release.size);
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            state.total = total;
+            state.done = 0;
         }
-        hash.update(&buffer[..n]);
-        file.write_all(&buffer[..n])
-            .map_err(|e| format!("{}: {e}", part.display()))?;
-        done += n as u64;
-        shared.lock().unwrap_or_else(PoisonError::into_inner).done = done;
+        let result: Result<(), String> = (|| {
+            let mut body = response.into_reader();
+            let mut file =
+                std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+            let mut hash = Sha256::new();
+            let mut buffer = vec![0; 256 * 1024];
+            let mut done = 0;
+            loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Cancelled.".into());
+                }
+                let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+                file.write_all(&buffer[..n])
+                    .map_err(|e| format!("{}: {e}", part.display()))?;
+                done += n as u64;
+                shared.lock().unwrap_or_else(PoisonError::into_inner).done = done;
+            }
+            file.sync_all().map_err(|e| e.to_string())?;
+            let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if release.sha256.as_ref().is_some_and(|want| *want != got) || done == 0 {
+                return Err("The download came out damaged. Try again.".into());
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                std::fs::rename(&part, dir.join(&release.name)).map_err(|e| e.to_string())?;
+                return Ok(release.name.clone());
+            }
+            Err(error) if error == "Cancelled." => return Err(error),
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                last = error;
+            }
+        }
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if release.sha256.as_ref().is_some_and(|want| *want != got) || done == 0 {
-        let _ = std::fs::remove_file(&part);
-        return Err("The download came out damaged. Try again.".into());
-    }
-    std::fs::rename(&part, dir.join(&release.name)).map_err(|e| e.to_string())?;
-    Ok(release.name.clone())
+    Err(last)
 }
 
 impl crate::game::ClientGame<'_> {

@@ -164,19 +164,32 @@ pub(super) fn save_from_anywhere(
     result.map(|()| target)
 }
 
-/// Downloads `file` into `folder`, checked as [`save`] does.
+/// Downloads `file` into `folder`, checked as [`save`] does. Mirror candidates from
+/// [`starling_account::mirror::candidates`] are tried in order, the official URL last; every
+/// candidate's bytes still have to pass the source's checksum inside [`save`].
 pub fn fetch(file: &FileRef, folder: &Path, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
     if let Some(why) = refuse(file) {
         return Err(why);
     }
-    let response = agent(&file.url)
-        .get(&file.url)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(code, _) => format!("{} answered {code}.", file.url),
-            ureq::Error::Transport(t) => format!("No connection: {t}"),
-        })?;
-    save(file, response.into_reader(), folder, progress)
+    let candidates = starling_account::mirror::candidates(&file.url);
+    let mut last = String::new();
+    for candidate in &candidates {
+        let response = match agent(candidate).get(candidate).call() {
+            Ok(response) => response,
+            Err(error) => {
+                last = match error {
+                    ureq::Error::Status(code, _) => format!("{} answered {code}.", file.url),
+                    ureq::Error::Transport(t) => format!("No connection: {t}"),
+                };
+                continue;
+            }
+        };
+        match save(file, response.into_reader(), folder, progress) {
+            Ok(path) => return Ok(path),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]

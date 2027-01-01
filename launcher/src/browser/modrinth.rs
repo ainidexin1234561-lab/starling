@@ -1,5 +1,5 @@
 //! Modrinth's public API (api.modrinth.com/v2): no key, files with SHA-512 and SHA-1.
-use super::{details, FileRef, Kind, Project, Query, Source, SourceId, Version, GAME};
+use super::{FileRef, GAME, Kind, Project, Query, Source, SourceId, Version, details};
 use serde_json::Value;
 
 const API: &str = "https://api.modrinth.com/v2";
@@ -268,19 +268,27 @@ impl Source for Modrinth {
 }
 
 fn get(url: &str) -> Result<Value, String> {
-    let response = super::download::agent(url)
-        .get(url)
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(429, _) => {
-                "Modrinth asks to slow down: try again in a minute.".into()
+    let mut last = String::new();
+    for candidate in super::mirror::candidates(url) {
+        let response = match super::download::agent(&candidate).get(&candidate).call() {
+            Ok(response) => response,
+            Err(error) => {
+                last = match error {
+                    ureq::Error::Status(429, _) => {
+                        "Modrinth asks to slow down: try again in a minute.".into()
+                    }
+                    ureq::Error::Status(code, _) => format!("Modrinth answered {code}."),
+                    ureq::Error::Transport(t) => format!("No connection to Modrinth: {t}"),
+                };
+                continue;
             }
-            ureq::Error::Status(code, _) => format!("Modrinth answered {code}."),
-            ureq::Error::Transport(t) => format!("No connection to Modrinth: {t}"),
-        })?;
-    response
-        .into_json()
-        .map_err(|e| format!("Modrinth's answer wasn't readable: {e}"))
+        };
+        match response.into_json::<Value>() {
+            Ok(value) => return Ok(value),
+            Err(error) => last = format!("Modrinth's answer wasn't readable: {error}"),
+        }
+    }
+    Err(last)
 }
 
 /// Percent-encoding for a query value or a path segment.

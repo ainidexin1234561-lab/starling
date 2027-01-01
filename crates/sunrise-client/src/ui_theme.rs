@@ -137,6 +137,8 @@ const TEST_FONTS: Option<sunrise_client_render::menu_style::Fonts> =
     });
 struct Fonts {
     faces: [FontRef<'static>; 4],
+    /// 中文回退字体（Noto Sans SC 子集，SIL OFL 1.1）：Geist 缺字时用它绘制汉字。
+    cjk: FontRef<'static>,
 }
 impl Fonts {
     /// The faces given in `menu_style`; none given, none (unit tests take the design system's).
@@ -152,16 +154,32 @@ impl Fonts {
                 f(given.semibold),
                 f(given.mono),
             ],
+            cjk: f(crate::i18n_zh::cjk_font()),
         })
     }
     fn face(&self, f: Face) -> &FontRef<'static> {
         &self.faces[f as usize]
     }
-    /// The ab_glyph scale for an em size in pixels.
-    fn scale(&self, f: Face, px: f32) -> PxScale {
+    /// Geist's glyph for `ch`, or the CJK fallback's glyph when Geist lacks it.
+    fn glyph_for(&self, f: Face, ch: char) -> (&FontRef<'static>, ab_glyph::GlyphId, bool) {
         let font = self.face(f);
+        let id = font.glyph_id(ch);
+        if id.0 == 0 {
+            let cid = self.cjk.glyph_id(ch);
+            if cid.0 != 0 {
+                return (&self.cjk, cid, true);
+            }
+        }
+        (font, id, false)
+    }
+    /// The ab_glyph scale for an em size in pixels in `font`.
+    fn scale_px(&self, font: &FontRef<'static>, px: f32) -> PxScale {
         let upem = font.units_per_em().unwrap_or(1000.0);
         PxScale::from(px * font.height_unscaled() / upem)
+    }
+    /// The ab_glyph scale for an em size in pixels.
+    fn scale(&self, f: Face, px: f32) -> PxScale {
+        self.scale_px(self.face(f), px)
     }
 }
 /// `text` without its `§` formatting codes (`StringDecomposer.iterateFormatted`
@@ -181,7 +199,7 @@ pub(crate) fn unformatted(text: &str) -> impl Iterator<Item = char> + '_ {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
-    Glyph(Face, u16, u16),
+    Glyph(Face, u16, u16, bool),
     /// A quarter disc (`false`) or a 1px quarter ring of this radius in pixels.
     Corner(u16, bool),
 }
@@ -338,9 +356,18 @@ impl Cache {
             h,
         })
     }
-    fn glyph(&mut self, atlas: &HudAtlas, face: Face, id: ab_glyph::GlyphId, px: f32) -> Cached {
+    fn glyph(
+        &mut self,
+        atlas: &HudAtlas,
+        face: Face,
+        id: ab_glyph::GlyphId,
+        px: f32,
+        cjk: bool,
+    ) -> Cached {
         let size = (px * 4.0).round() as u16;
-        let key = Key::Glyph(face, id.0, size);
+        // The CJK fallback has one face for all four: share its glyphs across faces.
+        let key_face = if cjk { Face::Regular } else { face };
+        let key = Key::Glyph(key_face, id.0, size, cjk);
         if let Some(c) = self.entries.get(&key) {
             return *c;
         }
@@ -351,9 +378,10 @@ impl Cache {
                 top: 0.0,
             };
         };
-        let scale = fonts.scale(face, f32::from(size) / 4.0);
+        let font = if cjk { &fonts.cjk } else { fonts.face(face) };
+        let scale = fonts.scale_px(font, f32::from(size) / 4.0);
         let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
-        let made = match fonts.face(face).outline_glyph(glyph) {
+        let made = match font.outline_glyph(glyph) {
             Some(outline) => {
                 let b = outline.px_bounds();
                 let (w, h) = (b.width() as u32, b.height() as u32);
@@ -588,10 +616,12 @@ impl<'a> Ui<'a> {
     // ---- text ----
     /// `text` laid out at `px` pixels to the em: its advance in physical pixels.
     /// `§` codes are dropped (the design system keeps its own colours). A
-    /// character Geist lacks, such as a pack's private-use icon, is the
-    /// resource pack's default-font glyph: vanilla's 9px line scaled onto
-    /// Geist's, or at GUI scale as the pack draws it when every character is
-    /// such a glyph (a picture title).
+    /// character Geist lacks is drawn with the embedded CJK fallback when it
+    /// has it; one that the fallback lacks too, such as a pack's private-use
+    /// icon, is the resource pack's default-font glyph: vanilla's 9px line
+    /// scaled onto Geist's, or at GUI scale as the pack draws it when every
+    /// character is such a glyph (a picture title). A character none of them
+    /// has falls to Geist's missing-glyph box, like vanilla's.
     ///
     /// If `line` is provided, each quad's `(gx, gy, w, h, rect)` is emitted
     /// relative to `(x0, y0)` with baseline alignment in physical pixels,
@@ -609,7 +639,7 @@ impl<'a> Ui<'a> {
         let text = crate::i18n_zh::tr(text);
         let text: &str = &text;
         with_cache(atlas, |c| {
-            let (ascent, descent, scale, all_pack) = {
+            let (ascent, descent, k) = {
                 let Some(fonts) = &c.fonts else {
                     return 0.0;
                 };
@@ -617,60 +647,69 @@ impl<'a> Ui<'a> {
                 let f = fonts.face(face).as_scaled(scale);
                 let (ascent, descent) = (f.ascent(), f.descent());
                 let all_pack = unformatted(text).all(|ch| {
-                    (!ch.is_whitespace() && fonts.face(face).glyph_id(ch).0 == 0)
+                    let (_, id, _) = fonts.glyph_for(face, ch);
+                    (!ch.is_whitespace() && id.0 == 0)
                         .then(|| atlas.font.glyph(ch))
                         .filter(|g| g.rect.is_some() || g.right <= 0.0)
                         .is_some()
                 });
-                (ascent, descent, scale, all_pack)
+                let k = if all_pack {
+                    gui
+                } else {
+                    (ascent - descent) / 9.0
+                };
+                (ascent, descent, k)
             };
             let baseline =
                 line.map(|l| ((l * density - (ascent - descent)) / 2.0 + ascent).round());
-            let k = if all_pack {
-                gui
-            } else {
-                (ascent - descent) / 9.0
-            };
-            let (mut pen, mut prev) = (0.0, None);
+            let mut pen = 0.0;
+            let mut prev: Option<(bool, ab_glyph::GlyphId)> = None;
             for ch in unformatted(text) {
-                let is_pack = !ch.is_whitespace()
-                    && c.fonts
-                        .as_ref()
-                        .is_some_and(|f| f.face(face).glyph_id(ch).0 == 0);
-                let pack = is_pack
-                    .then(|| atlas.font.glyph(ch))
-                    // The pack lacks it too (its missing glyph): Geist's box, like vanilla's.
-                    .filter(|g| g.rect.is_some() || g.right <= 0.0);
-                if let Some(g) = pack {
-                    if let (Some(base), Some(rect)) = (baseline, g.rect) {
-                        // Vanilla's baseline is 7 below the line's top.
-                        let (x, y) = ((pen + g.left * k).round(), ((g.top - 7.0) * k).round());
-                        emit(
-                            x,
-                            base + y,
-                            (g.right - g.left) * k,
-                            (g.bottom - g.top) * k,
-                            rect,
-                        );
-                    }
-                    pen += g.advance * k;
-                    prev = None;
-                    continue;
-                }
-                let (id, advance, kern) = {
+                let (id, cjk) = {
                     let Some(fonts) = &c.fonts else {
                         break;
                     };
-                    let font = fonts.face(face);
-                    let id = font.glyph_id(ch);
-                    let f = font.as_scaled(scale);
-                    (id, f.h_advance(id), prev.map_or(0.0, |p| f.kern(p, id)))
+                    let (_, id, cjk) = fonts.glyph_for(face, ch);
+                    (id, cjk)
+                };
+                // Geist lacks it and the CJK fallback lacks it too: the pack's default-font
+                // glyph (a private-use icon), else Geist's box (below), like vanilla's.
+                if !ch.is_whitespace() && id.0 == 0 {
+                    let g = atlas.font.glyph(ch);
+                    if g.rect.is_some() || g.right <= 0.0 {
+                        if let (Some(base), Some(rect)) = (baseline, g.rect) {
+                            // Vanilla's baseline is 7 below the line's top.
+                            let (x, y) = ((pen + g.left * k).round(), ((g.top - 7.0) * k).round());
+                            emit(
+                                x,
+                                base + y,
+                                (g.right - g.left) * k,
+                                (g.bottom - g.top) * k,
+                                rect,
+                            );
+                        }
+                        pen += g.advance * k;
+                        prev = None;
+                        continue;
+                    }
+                }
+                let (advance, kern) = {
+                    let Some(fonts) = &c.fonts else {
+                        break;
+                    };
+                    let font = if cjk { &fonts.cjk } else { fonts.face(face) };
+                    let f = font.as_scaled(fonts.scale_px(font, px));
+                    let kern = match prev {
+                        Some((prev_cjk, prev_id)) if prev_cjk == cjk => f.kern(prev_id, id),
+                        _ => 0.0,
+                    };
+                    (f.h_advance(id), kern)
                 };
                 pen += kern;
                 if let Some(base) = baseline
                     && !ch.is_whitespace()
                 {
-                    let g = c.glyph(atlas, face, id, px);
+                    let g = c.glyph(atlas, face, id, px, cjk);
                     if let Some(rect) = g.rect {
                         emit(
                             (pen + g.left).round(),
@@ -682,7 +721,7 @@ impl<'a> Ui<'a> {
                     }
                 }
                 pen += advance;
-                prev = Some(id);
+                prev = Some((cjk, id));
             }
             pen
         })
@@ -954,7 +993,7 @@ mod tests {
                 .glyph_id('A');
             assert!(
                 cache
-                    .glyph(&atlas, Face::Regular, glyph, 16.0)
+                    .glyph(&atlas, Face::Regular, glyph, 16.0, false)
                     .rect
                     .is_some()
             );
@@ -1193,6 +1232,45 @@ mod tests {
         assert!(
             (w * ui.density / ui.scale - icon.advance).abs() < 0.01,
             "{w}"
+        );
+        reset_atlas();
+    }
+
+    #[test]
+    fn chinese_falls_back_to_the_embedded_cjk_font_and_measures_as_drawn() {
+        reset_atlas();
+        let atlas = HudAtlas::boot();
+        // Two Hanzi are two distinct Noto glyphs, not Geist's single missing-glyph box.
+        let (w, quads) = drawn(&atlas, "设置");
+        assert_eq!(quads.len(), 2);
+        assert_ne!(
+            quads[0].1, quads[1].1,
+            "distinct Hanzi must have distinct glyphs"
+        );
+        let mut batch = HudBatch::new(
+            [1280, 720],
+            crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            },
+        );
+        let ui = Ui::new(&atlas, &mut batch, (0.0, 0.0));
+        // Full-width Hanzi advance one em each; mixed Chinese/Latin measures as it draws.
+        assert!((w - 2.0 * body()).abs() < 0.3, "{w}");
+        let mixed = "设置 Starling";
+        let measured = ui.measure(Face::Medium, body(), mixed);
+        let mut batch = HudBatch::new(
+            [1280, 720],
+            crate::hud::GuiScale {
+                requested: 0,
+                unicode: false,
+            },
+        );
+        let mut ui = Ui::new(&atlas, &mut batch, (0.0, 0.0));
+        let drawn_w = ui.text_line(Face::Medium, body(), 20.0, 10.0, 10.0, color::text(), mixed);
+        assert!(
+            (measured - drawn_w).abs() < 0.001,
+            "{measured} vs {drawn_w}"
         );
         reset_atlas();
     }

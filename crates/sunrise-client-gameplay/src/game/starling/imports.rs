@@ -469,39 +469,63 @@ fn done_title(kind: Kind) -> &'static str {
 /// `text` in at most `most` lines no wider than `max`, the last cut short with "..." if it does
 /// not all fit.
 fn fit(ui: &Ui<'_>, text: &str, max: f32, most: usize) -> Vec<String> {
+    let text = sunrise_client::i18n_zh::tr(text);
+    let text: &str = &text;
     let wide = |s: &str| ui.measure(Face::Regular, DETAIL, s) > max;
     let mut lines: Vec<String> = Vec::new();
-    let mut line = String::new();
-    for word in text.split_whitespace() {
-        let next = if line.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{line} {word}")
-        };
-        if line.is_empty() || !wide(&next) {
-            line = next;
-            continue;
-        }
-        if lines.len() + 1 == most {
-            // The last line: as much as fits, then "...".
-            let mut rest = next;
-            while !rest.is_empty() && wide(&format!("{rest}...")) {
-                rest.pop();
+    for paragraph in text.lines() {
+        let mut line = String::new();
+        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
+            let next = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if !wide(&next) {
+                line = next;
+                continue;
             }
-            lines.push(format!("{}...", rest.trim_end()));
-            return lines;
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !wide(word) {
+                line = word.to_owned();
+            } else {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let mut trial = chunk.clone();
+                    trial.push(ch);
+                    if !chunk.is_empty() && wide(&trial) {
+                        lines.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(ch);
+                }
+                line = chunk;
+            }
         }
-        lines.push(std::mem::replace(&mut line, word.to_owned()));
+        if !line.is_empty() {
+            lines.push(line);
+        }
     }
-    if !line.is_empty() {
-        if wide(&line) {
-            let mut rest = line;
-            while !rest.is_empty() && wide(&format!("{rest}...")) {
-                rest.pop();
+    if lines.is_empty() && !text.is_empty() {
+        lines.push(String::new());
+    }
+    if lines.len() > most {
+        lines.truncate(most);
+        if let Some(last) = lines.last_mut() {
+            while !last.is_empty() && wide(&format!("{last}...")) {
+                last.pop();
             }
-            line = format!("{rest}...");
+            last.push_str("...");
         }
-        lines.push(line);
+    } else if let Some(last) = lines.last_mut()
+        && wide(last)
+    {
+        let mut rest = std::mem::take(last);
+        while !rest.is_empty() && wide(&format!("{rest}...")) {
+            rest.pop();
+        }
+        *last = format!("{}...", rest.trim_end());
     }
     lines
 }

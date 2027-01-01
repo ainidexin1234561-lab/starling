@@ -14,6 +14,7 @@ pub mod images;
 pub mod installed;
 pub mod java;
 pub mod java_instance;
+pub mod mirror;
 pub mod modrinth;
 
 pub use sunrise_mod_package::install_lock::{lock_home, try_lock_home, HomeLockGuard};

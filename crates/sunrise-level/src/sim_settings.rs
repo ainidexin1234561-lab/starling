@@ -39,7 +39,7 @@ impl Default for SimSettings {
             chat_visibility: 0,
             operator_items_tab: false,
             reduced_debug_info: false,
-            language: "en_us".into(),
+            language: "zh_cn".into(),
             mods: Default::default(),
             no_ai: false,
             agent_control: false,

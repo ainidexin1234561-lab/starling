@@ -389,7 +389,7 @@ fn transfer_details(
 ) -> String {
     let mut details = format!("{} elapsed", duration(elapsed.as_secs()));
     if stalled {
-        details.push_str(" · Waiting for the next file to finish");
+        details.push_str(" · 等待下一个文件完成");
     } else if received > 0 && elapsed.as_secs() >= 3 {
         let rate = received as f64 / elapsed.as_secs_f64();
         let remaining = duration((remaining as f64 / rate).ceil() as u64);
@@ -481,7 +481,7 @@ fn texts(step: &Step) -> (&'static str, String, Option<String>) {
             "Java is needed to prepare the game files on this device.".into(),
             started.map(|started| {
                 format!(
-                    "{} of {} MB\n{}",
+                    "{} / {} MB\n{}",
                     mb(*done),
                     mb(*total),
                     transfer_details(*done, total.saturating_sub(*done), started.elapsed(), false)
@@ -623,34 +623,40 @@ fn tr(key: &str) -> String {
     sunrise_client::lang::get(&format!("starling.account.{key}"))
 }
 
-/// Words of `text` in lines no wider than `max` dp; a word wider than that (a path) is cut where
-/// it reaches the edge.
+/// Words of `text` in lines no wider than `max` dp; a word wider than that (a long path, or a
+/// Chinese sentence without spaces) is cut where it reaches the edge.
 fn wrap(ui: &Ui<'_>, size: f32, text: &str, max: f32) -> Vec<String> {
+    let text = sunrise_client::i18n_zh::tr(text);
+    let text: &str = &text;
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
-        let mut words = Vec::new();
-        for word in paragraph.split(' ') {
-            let mut piece = String::new();
-            for ch in word.chars() {
-                piece.push(ch);
-                if piece.chars().count() > 1 && ui.measure(Face::Regular, size, &piece) > max {
-                    piece.pop();
-                    words.push(std::mem::replace(&mut piece, ch.to_string()));
-                }
-            }
-            words.push(piece);
-        }
-        for word in &words {
+        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
             let next = if line.is_empty() {
                 word.to_owned()
             } else {
                 format!("{line} {word}")
             };
-            if !line.is_empty() && ui.measure(Face::Regular, size, &next) > max {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
-            } else {
+            if ui.measure(Face::Regular, size, &next) <= max {
                 line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            if ui.measure(Face::Regular, size, word) <= max {
+                line = word.to_owned();
+            } else {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let mut trial = chunk.clone();
+                    trial.push(ch);
+                    if !chunk.is_empty() && ui.measure(Face::Regular, size, &trial) > max {
+                        lines.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(ch);
+                }
+                line = chunk;
             }
         }
         lines.push(line);
@@ -1211,8 +1217,7 @@ impl Loading {
                 crate::game::client_side::native_builds::turn_off_native_mods(
                     &mods,
                     &format!(
-                        "{} stopped the game from loading, so it is off now and your other mods \
-                         play. Update it, or turn it on again once it is fixed.",
+                        "{} 导致游戏无法加载，因此现已停用它，你的其他模组可正常游玩。请更新它，或在修复后重新启用。",
                         mods.join(", ")
                     ),
                 );

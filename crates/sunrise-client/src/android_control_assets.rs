@@ -13,7 +13,6 @@ pub fn fetch(root: &Path, progress: impl Fn(u64, u64)) -> Result<()> {
         .ok_or("Missing control revision")?;
     let target = root.join("assets/minecraft/textures/gui/bedrock");
     let agent = ureq::AgentBuilder::new()
-        .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(30))
         .timeout_read(std::time::Duration::from_secs(60))
         .build();
@@ -52,16 +51,32 @@ pub fn fetch(root: &Path, progress: impl Fn(u64, u64)) -> Result<()> {
         };
         let url =
             format!("https://raw.githubusercontent.com/Mojang/bedrock-samples/{revision}/{source}");
-        let mut bytes = Vec::new();
-        agent
-            .get(&url)
-            .call()?
-            .into_reader()
-            .take(size + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != size || format!("{:x}", Sha256::digest(&bytes)) != hash {
-            return Err(format!("Control texture checksum mismatch: {name}").into());
+        let mut got = None;
+        let mut last = format!("Control texture download failed: {name}");
+        for candidate in starling_account::mirror::candidates(&url) {
+            let response = match agent.get(&candidate).call() {
+                Ok(response) => response,
+                Err(error) => {
+                    last = format!("{name}: {error}");
+                    continue;
+                }
+            };
+            let mut bytes = Vec::new();
+            if let Err(error) = response
+                .into_reader()
+                .take(size + 1)
+                .read_to_end(&mut bytes)
+            {
+                last = format!("{name}: {error}");
+                continue;
+            }
+            if bytes.len() as u64 == size && format!("{:x}", Sha256::digest(&bytes)) == hash {
+                got = Some(bytes);
+                break;
+            }
+            last = format!("Control texture checksum mismatch: {name}");
         }
+        let bytes = got.ok_or(last)?;
         fs::create_dir_all(file.parent().ok_or("Missing texture parent")?)?;
         fs::write(file, bytes)?;
         progress(index as u64 + 1, entries.len() as u64);

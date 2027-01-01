@@ -326,8 +326,7 @@ pub fn acknowledge_play(private: &Path) {
 /// (`StarlingActivity.restart`).
 pub fn play(installed: bool) -> Result<(), String> {
     let marker = sunrise_client::logging::private_home().join(PLAY);
-    std::fs::write(&marker, b"")
-        .map_err(|error| format!("无法保存启动请求。{error}"))?;
+    std::fs::write(&marker, b"").map_err(|error| format!("无法保存启动请求。{error}"))?;
     let message = if installed {
         sunrise_client::lang::get_or("starling.restart.play", "正在启动 Starling…")
     } else {
@@ -405,10 +404,10 @@ pub fn run(app: AndroidApp, home: PathBuf) {
     use winit::event_loop::EventLoop;
     use winit::platform::android::EventLoopBuilderExtAndroid;
     backend::initialize(home.clone());
-    // The launcher's process never reaches the game's entry, which loads the language: an account
-    // error showed its key (#1464). English, as the launcher's own text is.
+    // 中文版：启动器进程不会进入游戏入口，由这里加载语言表；默认使用简体中文，
+    // 账号/错误提示等 `lang::get` 文案才会是中文。
     sunrise_game_data::lang::install_crate_files(sunrise_hooks::lang::engine::all());
-    sunrise_game_data::lang::set(sunrise_game_data::lang::Language::load(&[], "en_us"));
+    sunrise_game_data::lang::set(sunrise_game_data::lang::Language::load(&[], "zh_cn"));
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
     notices::fetch(sunrise_client::logging::private_home());
     let mut launcher = launcher::Launcher::new(home);

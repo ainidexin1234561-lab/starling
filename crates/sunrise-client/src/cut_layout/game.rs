@@ -722,6 +722,19 @@ pub(crate) fn run_with(
         // in the app's own files is written on a first start too, so a scale picked later stays.
         #[cfg(target_os = "android")]
         if let Some(private) = std::env::var_os("SUNRISE_PRIVATE") {
+            // 中文版：新装默认语言是 zh_cn；旧安装的 options.txt 若仍是 en_us，首次升级后切到 zh_cn 一次。
+            // 之后玩家在 Options > Language 里主动选择的英文不会被再次覆盖。
+            let lang_marker = std::path::Path::new(&private).join("language-zh-cn-default");
+            if !lang_marker.exists() {
+                if early_settings.language.is_empty() || early_settings.language == "en_us" {
+                    early_settings.language = "zh_cn".to_owned();
+                    early_settings.save(&options_txt);
+                    log::info!("Sunrise: default language set to zh_cn");
+                }
+                if let Err(e) = std::fs::write(&lang_marker, b"") {
+                    log::warn!("Sunrise: {}: {e}", lang_marker.display());
+                }
+            }
             let marker = std::path::Path::new(&private).join("resolution-scale-lifted");
             if !marker.exists() {
                 if !first_start

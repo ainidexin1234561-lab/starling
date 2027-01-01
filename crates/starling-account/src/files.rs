@@ -197,10 +197,14 @@ pub(crate) fn may_pass(code: u16) -> bool {
     code >= 500 || matches!(code, 403 | 408 | 429)
 }
 
-/// `attempt` until it succeeds, a final failure, or [`TRIES`] tries.
-pub(crate) fn retrying<T>(mut attempt: impl FnMut() -> Result<T, Failure>) -> Result<T, String> {
+/// `attempt` until it succeeds, a final failure, or `tries` tries.
+pub(crate) fn retrying_n<T>(
+    tries: u32,
+    mut attempt: impl FnMut() -> Result<T, Failure>,
+) -> Result<T, String> {
+    let tries = tries.max(1);
     let mut wait = FIRST_WAIT;
-    for _ in 1..TRIES {
+    for _ in 1..tries {
         match attempt() {
             Ok(done) => return Ok(done),
             Err(Failure::Final(e)) => return Err(e),
@@ -211,6 +215,12 @@ pub(crate) fn retrying<T>(mut attempt: impl FnMut() -> Result<T, Failure>) -> Re
         }
     }
     attempt().map_err(|(Failure::Again(e) | Failure::Final(e))| e)
+}
+
+/// How many tries one candidate mirror gets: a mirror that does not work gives way quickly to
+/// the next one (or to the official host); the last candidate gets the full retry budget.
+pub(crate) fn candidate_tries(index: usize, total: usize) -> u32 {
+    if index + 1 >= total { TRIES } else { 2 }
 }
 
 /// `url`'s response, to read its body from; the error names the file, never more of the URL.
@@ -242,18 +252,33 @@ fn hash_differs(name: &str) -> String {
 }
 
 /// `url`'s body, which must hash to `sha1`; the error names the file, never more of the URL.
+/// Each mirror in [`crate::mirror::candidates`] is tried in order until one returns the file
+/// whose SHA-1 matches; the official URL is the last candidate.
 fn fetch_checked(url: &str, sha1: &str, name: &str) -> Result<Vec<u8>, String> {
-    let body = retrying(|| {
-        let mut body = Vec::new();
-        request(url, name)?
-            .read_to_end(&mut body)
-            .map_err(|_| cut_off(name))?;
-        Ok(body)
-    })?;
-    match sha1_hex(&body) {
-        actual if actual == sha1 => Ok(body),
-        _ => Err(hash_differs(name)),
+    let candidates = crate::mirror::candidates(url);
+    let total = candidates.len();
+    let mut last = String::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let result = retrying_n(candidate_tries(index, total), || {
+            let mut body = Vec::new();
+            request(candidate, name)?
+                .read_to_end(&mut body)
+                .map_err(|_| cut_off(name))?;
+            Ok(body)
+        })
+        .and_then(|body| {
+            if sha1_hex(&body) == sha1 {
+                Ok(body)
+            } else {
+                Err(hash_differs(name))
+            }
+        });
+        match result {
+            Ok(body) => return Ok(body),
+            Err(error) => last = error,
+        }
     }
+    Err(last)
 }
 
 /// `url`'s body written to `path` as it comes, hashed on the way, through a `.part` file that
@@ -265,41 +290,48 @@ fn fetch_to(url: &str, sha1: &str, name: &str, path: &Path) -> Result<(), String
     }
     let part = part_path(path);
     let disk = |e: std::io::Error| Failure::Final(format!("{}: {e}", part.display()));
-    let hashed = retrying(|| {
-        let mut body = request(url, name)?;
-        let mut file = std::fs::File::create(&part).map_err(disk)?;
-        let mut hasher = Sha1::new();
-        let mut buf = vec![0; 1 << 16];
-        loop {
-            let n = match body.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(cut_off(name)),
-            };
-            hasher.update(&buf[..n]);
-            file.write_all(&buf[..n]).map_err(disk)?;
-        }
-        file.sync_all().map_err(disk)?;
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>())
-    });
-    match hashed {
-        Ok(actual) if actual == sha1 => {
-            std::fs::rename(&part, path).map_err(|e| format!("{}: {e}", path.display()))
-        }
-        Ok(_) => {
-            let _ = std::fs::remove_file(&part);
-            Err(hash_differs(name))
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
+    let candidates = crate::mirror::candidates(url);
+    let total = candidates.len();
+    let mut last = String::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let hashed = retrying_n(candidate_tries(index, total), || {
+            let mut body = request(candidate, name)?;
+            let mut file = std::fs::File::create(&part).map_err(disk)?;
+            let mut hasher = Sha1::new();
+            let mut buf = vec![0; 1 << 16];
+            loop {
+                let n = match body.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err(cut_off(name)),
+                };
+                hasher.update(&buf[..n]);
+                file.write_all(&buf[..n]).map_err(disk)?;
+            }
+            file.sync_all().map_err(disk)?;
+            Ok(hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>())
+        });
+        match hashed {
+            Ok(actual) if actual == sha1 => {
+                return std::fs::rename(&part, path)
+                    .map_err(|e| format!("{}: {e}", path.display()));
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_file(&part);
+                last = hash_differs(name);
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                last = e;
+            }
         }
     }
+    Err(last)
 }
 
 /// `path` with `.part` after it: where a file is written until it is whole.

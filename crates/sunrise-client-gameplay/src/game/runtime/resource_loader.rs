@@ -584,6 +584,12 @@ pub fn run_loading(
     };
     #[cfg(not(target_os = "android"))]
     let setup = crate::game::client_side::setup::Setup::default();
+    // 中文版：资源尚未加载时的首次设置/加载失败界面也使用设置里的默认语言（内置语言文件），
+    // 避免在读取 pack 语言表之前退回英文；资源加载完成后由完整语言表替换。
+    sunrise_game_data::lang::set(sunrise_game_data::lang::Language::load(
+        &[],
+        &settings.language,
+    ));
     let progress = Progress::new();
     let menu = startup_menu::StartupMenu::new(&options, pack_error.as_deref())?;
     let max_atlas_size = Arc::new(AtomicU32::new(sunrise_client::hud::MAX_ATLAS_SIZE));

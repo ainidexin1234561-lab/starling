@@ -159,10 +159,11 @@ fn custom_server() -> Option<String> {
 /// when that can't be read.
 fn published_server(version: &str) -> String {
     let file = dir().join(PUBLISHED_SERVER);
-    let published = get(releases::BUILD_SERVER_URL, version)
-        .and_then(|r| r.into_string().map_err(|e| e.to_string()))
-        .ok()
-        .and_then(|text| releases::build_server_address(&text));
+    let published = get_parsed(releases::BUILD_SERVER_URL, version, |text| {
+        releases::build_server_address(text)
+    })
+    .ok()
+    .flatten();
     if let Some(address) = published {
         let _ = std::fs::create_dir_all(dir());
         let _ = std::fs::write(&file, &address);
@@ -183,21 +184,42 @@ fn came_from(name: &str) -> Option<String> {
 
 /// `text` in lines that fit `width`.
 pub(super) fn wrapped(ui: &Ui<'_>, face: Face, size: f32, width: f32, text: &str) -> Vec<String> {
+    let text = sunrise_client::i18n_zh::tr(text);
+    let text: &str = &text;
     let mut lines = Vec::new();
-    let mut line = String::new();
-    for word in text.split(' ') {
-        let next = if line.is_empty() {
-            word.to_owned()
-        } else {
-            format!("{line} {word}")
-        };
-        if !line.is_empty() && ui.measure(face, size, &next) > width {
-            lines.push(std::mem::replace(&mut line, word.to_owned()));
-        } else {
-            line = next;
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split(' ').filter(|word| !word.is_empty()) {
+            let next = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if ui.measure(face, size, &next) <= width {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                lines.push(std::mem::take(&mut line));
+            }
+            if ui.measure(face, size, word) <= width {
+                line = word.to_owned();
+            } else {
+                // A word wider than a line (a Chinese sentence has no spaces) breaks by character.
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let mut trial = chunk.clone();
+                    trial.push(ch);
+                    if !chunk.is_empty() && ui.measure(face, size, &trial) > width {
+                        lines.push(std::mem::take(&mut chunk));
+                    }
+                    chunk.push(ch);
+                }
+                line = chunk;
+            }
         }
+        lines.push(line);
     }
-    lines.push(line);
     lines
 }
 
@@ -373,15 +395,53 @@ fn plain(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
-fn get(url: &str, version: &str) -> Result<ureq::Response, String> {
-    ureq::AgentBuilder::new()
+/// `url`'s text passed through `parse`; mirror candidates are tried in order and a candidate
+/// whose answer does not parse gives way to the next (the official URL last). None when every
+/// candidate answered 404, as a repository without that release does.
+fn get_parsed<T>(
+    url: &str,
+    version: &str,
+    parse: impl Fn(&str) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(30))
-        .build()
-        .get(url)
-        .set("User-Agent", &format!("Starling/{version}"))
-        .call()
-        .map_err(|e| e.to_string())
+        .build();
+    let mut last = String::new();
+    let mut not_found = false;
+    for candidate in sunrise_client::mirror::candidates(url) {
+        let response = match agent
+            .get(&candidate)
+            .set("User-Agent", &format!("Starling/{version}"))
+            .call()
+        {
+            Ok(response) => response,
+            Err(ureq::Error::Status(404, _)) => {
+                not_found = true;
+                last = "GitHub 返回 404".into();
+                continue;
+            }
+            Err(error) => {
+                not_found = false;
+                last = error.to_string();
+                continue;
+            }
+        };
+        match response.into_string() {
+            Ok(text) => match parse(&text) {
+                Some(value) => return Ok(Some(value)),
+                None => {
+                    not_found = false;
+                    last = "服务器返回的内容无法读取".into();
+                }
+            },
+            Err(error) => {
+                not_found = false;
+                last = error.to_string();
+            }
+        }
+    }
+    if not_found { Ok(None) } else { Err(last) }
 }
 
 /// The builds made for `version`, in every repository's native-builds release (a repository
@@ -390,14 +450,12 @@ fn list(version: &str) -> Result<Vec<Build>, String> {
     let mut lists = Vec::new();
     let mut errors = Vec::new();
     for repository in releases::REPOSITORIES {
-        let release = get(&releases::native_builds_url(repository), version)
-            .and_then(|r| r.into_string().map_err(|e| e.to_string()))
-            .and_then(|text| {
-                serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())
-            });
+        let release = get_parsed(&releases::native_builds_url(repository), version, |text| {
+            serde_json::from_str::<serde_json::Value>(text).ok()
+        });
         match release {
-            Ok(release) => lists.push(releases::native_builds_in(&release, version)),
-            Err(e) if e.contains("404") => {}
+            Ok(Some(release)) => lists.push(releases::native_builds_in(&release, version)),
+            Ok(None) => {}
             Err(e) => errors.push(e),
         }
     }
@@ -416,10 +474,33 @@ fn download(build: &Build, version: &str, shared: &Mutex<Shared>) -> Result<Stri
     if !SERVICE_SUPPORTED {
         return Err(unsupported());
     }
-    let text = get(&build.json, version)?
-        .into_string()
-        .map_err(|e| e.to_string())?;
-    let about: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let (text, about) = {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout_read(Duration::from_secs(30))
+            .build();
+        let mut last = String::new();
+        let mut got = None;
+        for candidate in sunrise_client::mirror::candidates(&build.json) {
+            let text = agent
+                .get(&candidate)
+                .set("User-Agent", &format!("Starling/{version}"))
+                .call()
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.into_string().map_err(|e| e.to_string()));
+            match text {
+                Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(about) => {
+                        got = Some((text, about));
+                        break;
+                    }
+                    Err(error) => last = error.to_string(),
+                },
+                Err(error) => last = error,
+            }
+        }
+        got.ok_or(last)?
+    };
     // Old metadata predates `abi` and describes the same ARM64-only service.
     if !releases::native_build_matches(&about, releases::process_abi()) {
         return Err(sunrise_client::lang::tr(
@@ -437,34 +518,72 @@ fn download(build: &Build, version: &str, shared: &Mutex<Shared>) -> Result<Stri
     let folder = dir().join(&build.name);
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let part = folder.join(format!("{LIBRARY}.part"));
-    let response = get(&build.library, version)?;
-    let total = response
-        .header("Content-Length")
-        .and_then(|l| l.parse().ok())
-        .or_else(|| about["size"].as_u64())
-        .unwrap_or(0);
-    shared.lock().unwrap_or_else(PoisonError::into_inner).total = total;
-    let mut body = response.into_reader();
-    let mut file = std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
-    let mut hash = Sha256::new();
-    let mut buffer = vec![0; 256 * 1024];
-    let mut done = 0;
-    loop {
-        let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .build();
+    let mut saved = false;
+    let mut last = String::new();
+    for candidate in sunrise_client::mirror::candidates(&build.library) {
+        let response = match agent
+            .get(&candidate)
+            .set("User-Agent", &format!("Starling/{version}"))
+            .call()
+        {
+            Ok(response) => response,
+            Err(error) => {
+                last = error.to_string();
+                continue;
+            }
+        };
+        let total = response
+            .header("Content-Length")
+            .and_then(|l| l.parse().ok())
+            .or_else(|| about["size"].as_u64())
+            .unwrap_or(0);
+        {
+            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            state.total = total;
+            state.done = 0;
         }
-        hash.update(&buffer[..n]);
-        file.write_all(&buffer[..n])
-            .map_err(|e| format!("{}: {e}", part.display()))?;
-        done += n as u64;
-        shared.lock().unwrap_or_else(PoisonError::into_inner).done = done;
+        let result: Result<(), String> = (|| {
+            let mut body = response.into_reader();
+            let mut file =
+                std::fs::File::create(&part).map_err(|e| format!("{}: {e}", part.display()))?;
+            let mut hash = Sha256::new();
+            let mut buffer = vec![0; 256 * 1024];
+            let mut done = 0;
+            loop {
+                let n = body.read(&mut buffer).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+                file.write_all(&buffer[..n])
+                    .map_err(|e| format!("{}: {e}", part.display()))?;
+                done += n as u64;
+                shared.lock().unwrap_or_else(PoisonError::into_inner).done = done;
+            }
+            file.sync_all().map_err(|e| e.to_string())?;
+            let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if done == 0 || got != want {
+                return Err("The download came out damaged. Try again.".into());
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                saved = true;
+                break;
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&part);
+                last = error;
+            }
+        }
     }
-    file.sync_all().map_err(|e| e.to_string())?;
-    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if got != want {
-        let _ = std::fs::remove_file(&part);
-        return Err("The download came out damaged. Try again.".into());
+    if !saved {
+        return Err(last);
     }
     // A rename: a library this game runs stays mapped as it was.
     std::fs::rename(&part, folder.join(LIBRARY)).map_err(|e| e.to_string())?;
@@ -549,11 +668,14 @@ fn fetch_library(
     shared: &Mutex<Shared>,
 ) -> Result<(), String> {
     let on_disk = |p: &std::path::Path| std::fs::metadata(p).map_or(0, |m| m.len());
+    let candidates = sunrise_client::mirror::candidates(url);
+    let mut candidate_index = 0usize;
     let mut quiet = 0;
     while on_disk(part) < size {
         let have = on_disk(part);
+        let candidate = &candidates[candidate_index.min(candidates.len().saturating_sub(1))];
         let tried = (|| -> Result<(), String> {
-            let mut request = agent.get(url);
+            let mut request = agent.get(candidate);
             if have > 0 {
                 request = request.set("Range", &format!("bytes={have}-"));
             }
@@ -594,9 +716,17 @@ fn fetch_library(
                 );
             }
         })();
-        quiet = if on_disk(part) > have { 0 } else { quiet + 1 };
+        let progressed = on_disk(part) > have;
+        quiet = if progressed { 0 } else { quiet + 1 };
         if let Err(e) = tried {
             log::warn!("Sunrise: the compiled game stopped downloading ({e}); trying again");
+            // A mirror that gave nothing gives way to the next candidate, from a clean part file.
+            if !progressed && candidate_index + 1 < candidates.len() {
+                candidate_index += 1;
+                quiet = 0;
+                let _ = std::fs::remove_file(part);
+                continue;
+            }
             if quiet >= QUIET_TRIES {
                 return Err(e);
             }
@@ -703,9 +833,7 @@ fn store_wanted() -> Result<StoreWanted, String> {
         // store builds each of the catalog's (ported where Sunrise's API changed) under that name.
         let source = match sunrise_mod_package::horizon::origin(&path) {
             Some(listed) => listed,
-            None => {
-                file_sha256(&path).ok_or_else(|| format!("{}: can't be read", path.display()))?
-            }
+            None => file_sha256(&path).ok_or_else(|| format!("{}：无法读取", path.display()))?,
         };
         wanted.push((
             path,
@@ -718,13 +846,41 @@ fn store_wanted() -> Result<StoreWanted, String> {
     Ok(StoreWanted { mods: wanted, old })
 }
 
-/// A text file on GitHub, or None when it isn't there.
-fn github_text(agent: &ureq::Agent, url: &str) -> Result<Option<String>, String> {
-    match agent.get(url).call() {
-        Ok(response) => response.into_string().map(Some).map_err(|e| e.to_string()),
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(e) => Err(service_error(e)),
+/// A text file on GitHub that passes `valid`, or None when every candidate says it isn't there.
+/// A mirror answering 200 with something else (an error page) gives way to the next candidate.
+fn github_text(
+    agent: &ureq::Agent,
+    url: &str,
+    valid: impl Fn(&str) -> bool,
+) -> Result<Option<String>, String> {
+    let mut last = String::new();
+    let mut not_found = false;
+    for candidate in sunrise_client::mirror::candidates(url) {
+        match agent.get(&candidate).call() {
+            Ok(response) => match response.into_string() {
+                Ok(text) => {
+                    if valid(&text) {
+                        return Ok(Some(text));
+                    }
+                    not_found = false;
+                    last = "GitHub 返回的文件无法读取".into();
+                }
+                Err(error) => {
+                    not_found = false;
+                    last = error.to_string();
+                }
+            },
+            Err(ureq::Error::Status(404, _)) => {
+                not_found = true;
+                last = "GitHub 返回 404".into();
+            }
+            Err(error) => {
+                not_found = false;
+                last = service_error(error);
+            }
+        }
     }
+    if not_found { Ok(None) } else { Err(last) }
 }
 
 /// What the store did with the mods on.
@@ -761,8 +917,7 @@ fn compile_from_store(
     // and no game made of libraries, and the store's mods failed with it (2026-11-20).
     if wanted.is_empty() && !old.is_empty() {
         return Ok(FromStore::NotHere(format!(
-            "{} {} Starling's old native mod format, which no longer compiles: install the \
-             Sunrise version from the catalog.",
+            "{} {} 是 Starling 旧版原生模组格式，已无法编译：请从目录中安装 Sunrise 版本。",
             old.join(", "),
             if old.len() == 1 { "is in" } else { "are in" }
         )));
@@ -783,6 +938,7 @@ fn compile_from_store(
     let Some(text) = github_text(
         agent,
         &store::download(repo, store::STORE_TAG, store::BUILDS),
+        |text| serde_json::from_str::<serde_json::Value>(text).is_ok(),
     )?
     else {
         return Ok(FromStore::NotHere(
@@ -816,8 +972,7 @@ fn compile_from_store(
     let (build, mut libraries) = if list.is_empty() {
         let Some(build) = own_row.clone() else {
             return Ok(FromStore::NotHere(format!(
-                "The mod store has no libraries for this Starling ({}, {abi}) yet. Try again in \
-                 a while.",
+                "模组商店里暂时还没有适配这个 Starling（{}，{abi}）的库。请稍后再试。",
                 &own[..own.len().min(10)]
             )));
         };
@@ -828,7 +983,11 @@ fn compile_from_store(
                 &builds,
                 |b| {
                     let url = store::download(repo, &store::mods_tag(&b.build), store::INDEX);
-                    let text = github_text(agent, &url).ok().flatten()?;
+                    let text = github_text(agent, &url, |text| {
+                        serde_json::from_str::<serde_json::Value>(text).is_ok()
+                    })
+                    .ok()
+                    .flatten()?;
                     store::index(&text, &b.build).ok()
                 },
                 &list,
@@ -867,8 +1026,7 @@ fn compile_from_store(
                 }
                 store::Plan::NoBuild => {
                     return Ok(FromStore::NotHere(format!(
-                        "The mod store has no libraries for this Starling ({}, {abi}) yet. Try again \
-                     in a while.",
+                        "模组商店里暂时还没有适配这个 Starling（{}，{abi}）的库。请稍后再试。",
                         &own[..own.len().min(10)]
                     )));
                 }
@@ -947,10 +1105,10 @@ fn put_native_libs(
         // Its mod's package, or each of the mods it holds (the mods with mixins built together).
         for id in library.held() {
             let Some((path, _)) = wanted.iter().find(|(_, w)| w.id == id) else {
-                return Err(format!("{id} went from the folder."));
+                return Err(format!("{id} 已不在文件夹中。"));
             };
             let Ok(bundle) = sunrise_mod_package::index::native::Bundle::read(path) else {
-                return Err(format!("{}: can't be read", path.display()));
+                return Err(format!("{}：无法读取", path.display()));
             };
             mods.push(serde_json::json!({"id": id, "version": bundle.manifest.version.clone()}));
             // The whole package, its source too: the game refuses a `[native]` manifest without it
@@ -965,7 +1123,7 @@ fn put_native_libs(
                         .components()
                         .all(|c| matches!(c, std::path::Component::Normal(_)));
                 if !plain {
-                    return Err(format!("{id}: {name} is outside the package"));
+                    return Err(format!("{id}：{name} 不在模组包内"));
                 }
                 let to = package.join(inside);
                 if let Some(parent) = to.parent() {
@@ -1311,8 +1469,7 @@ pub fn native_libs_refused(refusals: &[String], code: i32) -> ! {
         })
         .unwrap_or_default();
     native_libs_set_aside(&format!(
-        "Your native mods didn't open, so this start went without them ({first}). Compile them \
-         again."
+        "你的原生模组未能加载，本次启动已跳过它们（{first}）。请重新编译。"
     ));
     log::error!("Sunrise: native libraries refused, set aside for the next start: {refusals:?}");
     // Nothing of the process is used after this; the files above are written and closed.
@@ -1450,8 +1607,7 @@ fn build_set_in_store(
     let mut digests = Vec::new();
     for (path, _) in mixins {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        digests
-            .push(file_sha256(path).ok_or_else(|| format!("{}: can't be read", path.display()))?);
+        digests.push(file_sha256(path).ok_or_else(|| format!("{}：无法读取", path.display()))?);
         packages.push(bytes);
     }
     let job = store::job_of(&store::set_source(&digests), abi);
@@ -1714,15 +1870,36 @@ fn answer_in(
     job: &str,
 ) -> Result<Option<(store::Answer, serde_json::Value)>, String> {
     for name in [format!("{job}.json"), format!("{job}.failed.json")] {
-        match agent.get(&store::download(repo, tag, &name)).call() {
-            Ok(response) => {
-                let json: serde_json::Value = response.into_json().map_err(|e| e.to_string())?;
-                let answer = store::Answer::read(&json)
-                    .ok_or_else(|| format!("{name} says no state the game knows"))?;
-                return Ok(Some((answer, json)));
+        let url = store::download(repo, tag, &name);
+        let mut not_found = false;
+        let mut last = String::new();
+        for candidate in sunrise_client::mirror::candidates(&url) {
+            match agent.get(&candidate).call() {
+                Ok(response) => match response.into_json::<serde_json::Value>() {
+                    Ok(json) => match store::Answer::read(&json) {
+                        Some(answer) => return Ok(Some((answer, json))),
+                        None => {
+                            not_found = false;
+                            last = format!("{name} 报告了游戏无法识别的状态");
+                        }
+                    },
+                    Err(error) => {
+                        not_found = false;
+                        last = error.to_string();
+                    }
+                },
+                Err(ureq::Error::Status(404, _)) => {
+                    not_found = true;
+                    last = "GitHub 返回 404".into();
+                }
+                Err(error) => {
+                    not_found = false;
+                    last = service_error(error);
+                }
             }
-            Err(ureq::Error::Status(404, _)) => {}
-            Err(e) => return Err(service_error(e)),
+        }
+        if !not_found && !last.is_empty() {
+            return Err(last);
         }
     }
     Ok(None)
@@ -2293,10 +2470,7 @@ impl crate::game::ClientGame<'_> {
                 }
                 acts.push(("Build server...".into(), Act::Server));
                 danger = custom_host.map(|host| {
-                    format!(
-                        "Compiling uses another build server: {host}. We take no responsibility \
-                         for it."
-                    )
+                    format!("编译将使用另一个构建服务器：{host}。我们对其不承担责任。")
                 });
                 let playing = match now {
                     Some(n) => format!("This game has {}. ", label(&n)),
@@ -2310,8 +2484,7 @@ impl crate::game::ClientGame<'_> {
                 (
                     "Native mods".to_owned(),
                     format!(
-                        "{playing}{found} Native mods run with the game's full access. To add \
-                         one, open its .hnmod with Starling and press Compile on its row."
+                        "{playing}{found} 原生模组拥有与游戏相同的完全权限。要添加模组，请用 Starling 打开其 .hnmod 文件，并在对应行按下“编译”。"
                     ),
                 )
             }
@@ -2377,9 +2550,7 @@ impl crate::game::ClientGame<'_> {
                 acts.push(("Build server...".into(), Act::Server));
                 danger = custom_host.map(|host| {
                     format!(
-                        "{host} is not Starling's server. The game it sends back runs with full \
-                         access, including your worlds and your signed-in account. We take no \
-                         responsibility for it."
+                        "{host} 不是 Starling 的服务器。它返回的游戏拥有完全权限，包括你的世界和已登录账号。我们对其不承担责任。"
                     )
                 });
                 let on_github = if custom_host.is_none() {
@@ -2396,23 +2567,17 @@ impl crate::game::ClientGame<'_> {
                 // library per mod, each comes from the mod store, built once for this game.
                 let how = if custom_host.is_none() && loads_store_builds() {
                     format!(
-                        "Starling downloads a library of each native mod turned on, made for \
-                         this game, from its mod store; {server} compiles the ones the store \
-                         doesn't have yet, in a few minutes. Then the game restarts with them."
+                        "Starling 会从模组商店下载每个已启用原生模组针对本游戏构建的库；商店尚未提供的部分由 {server} 在几分钟内编译完成，随后游戏将带着这些模组重启。"
                     )
                 } else {
                     format!(
-                        "It is sent to {server}, which compiles the game with your native mods \
-                         in a few minutes; then the game restarts with them."
+                        "任务会发送到 {server}，由它在几分钟内把原生模组编译进游戏，然后游戏重启并启用它们。"
                     )
                 };
                 (
                     format!("Compile {id}?"),
                     format!(
-                        "A native mod runs with the game's full access: it can do anything the \
-                         game can on this phone, so only compile mods you trust. {how} If it \
-                         closes before it shows, Starling starts without it the time \
-                         after.{on_github}"
+                        "原生模组拥有与游戏相同的完全权限：它可以在本机上执行游戏能做的任何操作，因此请只编译你信任的模组。{how} 如果游戏在显示画面之前关闭，Starling 下次启动时会跳过它。{on_github}"
                     ),
                 )
             }
@@ -2725,7 +2890,7 @@ impl crate::game::ClientGame<'_> {
 fn restart_with_built_mods() {
     crate::android::restart_app_saying(&sunrise_client::lang::get_or(
         "starling.restart.native_mods",
-        "Starting the game with your native mods…",
+        "正在启用你的原生模组启动游戏…",
     ));
 }
 

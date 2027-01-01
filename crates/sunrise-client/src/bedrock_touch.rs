@@ -230,21 +230,28 @@ pub fn fetch(resources: &Path) -> Result<usize, String> {
     let get = |entry: &serde_json::Value| -> Result<Vec<u8>, String> {
         let source = entry["source"].as_str().unwrap_or_default();
         let url = format!("https://raw.githubusercontent.com/{repository}/{revision}/{source}");
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(
-            &mut agent
-                .get(&url)
-                .call()
-                .map_err(|e| format!("{source}: {e}"))?
-                .into_reader(),
-            &mut bytes,
-        )
-        .map_err(|e| format!("{source}: {e}"))?;
         let sha1 = entry["sha1"].as_str().unwrap_or_default();
-        if blob_sha1(&bytes) != sha1 {
-            return Err(format!("{source}: not the file the manifest names"));
+        let mut last = String::new();
+        for candidate in starling_account::mirror::candidates(&url) {
+            let response = match agent.get(&candidate).call() {
+                Ok(response) => response,
+                Err(error) => {
+                    last = format!("{source}: {error}");
+                    continue;
+                }
+            };
+            let mut bytes = Vec::new();
+            let mut reader = response.into_reader();
+            if let Err(error) = std::io::Read::read_to_end(&mut reader, &mut bytes) {
+                last = format!("{source}: {error}");
+                continue;
+            }
+            if blob_sha1(&bytes) == sha1 {
+                return Ok(bytes);
+            }
+            last = format!("{source}: not the file the manifest names");
         }
-        Ok(bytes)
+        Err(last)
     };
     let dir = folder(resources);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

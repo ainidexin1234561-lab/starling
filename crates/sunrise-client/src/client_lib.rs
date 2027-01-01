@@ -81,6 +81,8 @@ pub mod android_control_theme;
 pub mod android_control_ui;
 mod i18n_zh_font;
 pub mod i18n_zh;
+/// 中国大陆下载加速：镜像候选与官方兜底地址（来自 `starling-account`）。
+pub use starling_account::mirror;
 pub mod benchmark;
 pub use sunrise_sim::block_entity_item;
 pub use sunrise_sim::block_pattern;

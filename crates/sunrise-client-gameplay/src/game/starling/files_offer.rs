@@ -57,7 +57,7 @@ pub(super) struct FilesOffer {
 pub(super) fn restart_moving_files() {
     crate::android::restart_app_saying(&sunrise_client::lang::get_or(
         "starling.restart.files",
-        "Moving your files into the Starling folder…",
+        "正在将文件移入 Starling 文件夹…",
     ));
 }
 
