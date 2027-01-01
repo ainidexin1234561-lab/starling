@@ -96,7 +96,7 @@ final class GameFolder {
     /** The file of a document, which may not exist. Each part is checked: no way out, no links. */
     File file(String id) throws FileNotFoundException {
         if (!ROOT.equals(id) && !id.startsWith(ROOT + "/")) {
-            throw new FileNotFoundException("Not in the game folder: " + id);
+            throw new FileNotFoundException("不在游戏文件夹中：" + id);
         }
         File file = root;
         refuseLink(file, id);
@@ -109,11 +109,11 @@ final class GameFolder {
                     && (names.length == 1 || "images".equals(names[1])));
         if (ownFiles && !PLAYER_FILES.contains(names[0]) && !LOGS.contains(names[0])
                 && !appearanceImages) {
-            throw new FileNotFoundException("Not in the game folder: " + id);
+            throw new FileNotFoundException("不在游戏文件夹中：" + id);
         }
         for (String name : names) {
             if (!validName(name)) {
-                throw new FileNotFoundException("Not in the game folder: " + id);
+                throw new FileNotFoundException("不在游戏文件夹中：" + id);
             }
             file = new File(file, name);
             refuseLink(file, id);
@@ -123,7 +123,7 @@ final class GameFolder {
 
     private static void refuseLink(File file, String id) throws FileNotFoundException {
         if (Files.isSymbolicLink(file.toPath())) {
-            throw new FileNotFoundException("Not in the game folder: " + id);
+            throw new FileNotFoundException("不在游戏文件夹中：" + id);
         }
     }
 
@@ -198,7 +198,7 @@ final class GameFolder {
     String create(String parent, String name, boolean folder) throws IOException {
         File directory = file(parent);
         if (!takesNew(parent) || !validName(name) || !directory.isDirectory()) {
-            throw new IOException("Cannot make " + name + " in " + parent);
+            throw new IOException("无法在 " + parent + " 中创建 " + name);
         }
         int dot = name.lastIndexOf('.');
         String stem = dot > 0 ? name.substring(0, dot) : name;
@@ -213,16 +213,16 @@ final class GameFolder {
                 return parent + "/" + free;
             }
             if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("Cannot make " + name + " in " + parent);
+                throw new IOException("无法在 " + parent + " 中创建 " + name);
             }
         }
-        throw new IOException("No free name for " + name + " in " + parent);
+        throw new IOException(name + " 在 " + parent + " 中没有可用的名称");
     }
 
     /** A new name in the same folder, never over another document; the new id. */
     String rename(String id, String name) throws IOException {
         if (fixed(id) || !validName(name)) {
-            throw new IOException("Cannot rename " + id + " to " + name);
+            throw new IOException("无法将 " + id + " 重命名为 " + name);
         }
         String renamed = parent(id) + "/" + name;
         // Without REPLACE_EXISTING this fails on a taken name, and moves a link rather than its target.
@@ -233,7 +233,7 @@ final class GameFolder {
     /** A file, or a folder with all it holds; a link inside goes, not what it points to. */
     void delete(String id) throws IOException {
         if (fixed(id)) {
-            throw new IOException("Cannot delete " + id);
+            throw new IOException("无法删除 " + id);
         }
         Files.walkFileTree(file(id).toPath(), new SimpleFileVisitor<Path>() {
             @Override
@@ -270,7 +270,7 @@ final class GameFolder {
         String from = top == null ? ROOT : top;
         file(id);
         if (!from.equals(id) && !isChild(from, id)) {
-            throw new FileNotFoundException(id + " is not in " + from);
+            throw new FileNotFoundException(id + " 不在 " + from + " 中");
         }
         List<String> ids = new ArrayList<>();
         ids.add(from);

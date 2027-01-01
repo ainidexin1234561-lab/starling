@@ -138,6 +138,8 @@ pub enum Icon {
 
 struct Fonts {
     faces: [FontRef<'static>; 4],
+    /// 中文回退字体（Noto Sans SC 子集，SIL OFL 1.1）：Geist 缺字时用它绘制汉字。
+    cjk: FontRef<'static>,
 }
 impl Fonts {
     fn load() -> Self {
@@ -149,21 +151,36 @@ impl Fonts {
                 f(sunrise_theme::fonts::GEIST_SEMIBOLD),
                 f(sunrise_theme::fonts::GEIST_MONO),
             ],
+            cjk: f(crate::i18n_zh::cjk_font()),
         }
     }
     fn face(&self, f: Face) -> &FontRef<'static> {
         &self.faces[f as usize]
     }
-    /// The ab_glyph scale for an em size in pixels.
-    fn scale(&self, f: Face, px: f32) -> PxScale {
+    /// 取字符在该字体里的字形；Geist 没有（glyph_id 0）时回退到中文字体。
+    fn glyph_for(&self, f: Face, ch: char) -> (&FontRef<'static>, ab_glyph::GlyphId, bool) {
         let font = self.face(f);
+        let id = font.glyph_id(ch);
+        if id.0 == 0 {
+            let cid = self.cjk.glyph_id(ch);
+            if cid.0 != 0 {
+                return (&self.cjk, cid, true);
+            }
+        }
+        (font, id, false)
+    }
+    fn scale_px(&self, font: &FontRef<'static>, px: f32) -> PxScale {
         let upem = font.units_per_em().unwrap_or(1000.0);
         PxScale::from(px * font.height_unscaled() / upem)
+    }
+    /// The ab_glyph scale for an em size in pixels.
+    fn scale(&self, f: Face, px: f32) -> PxScale {
+        self.scale_px(self.face(f), px)
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
-    Glyph(Face, u16, u16),
+    Glyph(Face, u16, u16, bool),
     /// A quarter disc (`0`) or a quarter ring of `(radius_px, thickness_px)`.
     Corner(u16, u16),
     /// A supersampled vector icon at this pixel size.
@@ -585,15 +602,16 @@ impl Cache {
             h,
         })
     }
-    fn glyph(&mut self, atlas: &HudAtlas, face: Face, id: ab_glyph::GlyphId, px: f32) -> Cached {
+    fn glyph(&mut self, atlas: &HudAtlas, face: Face, id: ab_glyph::GlyphId, px: f32, cjk: bool) -> Cached {
         let size = (px * 4.0).round() as u16;
-        let key = Key::Glyph(face, id.0, size);
+        let key = Key::Glyph(face, id.0, size, cjk);
         if let Some(c) = self.entries.get(&key) {
             return *c;
         }
-        let scale = self.fonts.scale(face, f32::from(size) / 4.0);
+        let font = if cjk { &self.fonts.cjk } else { self.fonts.face(face) };
+        let scale = self.fonts.scale_px(font, f32::from(size) / 4.0);
         let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
-        let made = match self.fonts.face(face).outline_glyph(glyph) {
+        let made = match font.outline_glyph(glyph) {
             Some(outline) => {
                 let b = outline.px_bounds();
                 let (w, h) = (b.width() as u32, b.height() as u32);
@@ -833,30 +851,45 @@ impl<'a> Ui<'a> {
     }
 
     pub fn fit_text(&self, face: Face, size: f32, text: &str, width: f32) -> String {
+        let text = crate::i18n_zh::tr(text);
+        let text: &str = &text;
         if text.is_empty() || width <= 0.0 {
             return String::new();
         }
         let px = (size * self.density * 4.0).round() / 4.0;
         let max_px = width * self.density;
         with_cache(self.atlas, |cache| {
-            let font = cache.fonts.face(face);
-            let scaled = font.as_scaled(cache.fonts.scale(face, px));
-            let mut total = 0.0;
-            let mut prev = None;
+            let mut total = 0.0f32;
+            let mut prev: Option<(bool, ab_glyph::GlyphId)> = None;
             for ch in text.chars() {
-                let id = font.glyph_id(ch);
-                if let Some(p) = prev {
-                    total += scaled.kern(p, id);
+                let (font, id, cjk) = cache.fonts.glyph_for(face, ch);
+                let scaled = font.as_scaled(cache.fonts.scale_px(font, px));
+                if let Some((pcjk, p)) = prev {
+                    if pcjk == cjk {
+                        total += scaled.kern(p, id);
+                    }
                 }
                 total += scaled.h_advance(id);
-                prev = Some(id);
+                prev = Some((cjk, id));
             }
             if total <= max_px {
                 return text.to_owned();
             }
             crate::android_control_text::fit(text, max_px, |previous, ch| {
-                let id = font.glyph_id(ch);
-                previous.map_or(0.0, |p| scaled.kern(font.glyph_id(p), id)) + scaled.h_advance(id)
+                let (font, id, cjk) = cache.fonts.glyph_for(face, ch);
+                let scaled = font.as_scaled(cache.fonts.scale_px(font, px));
+                let kern = match previous {
+                    Some(p) => {
+                        let (pfont, pid, pcjk) = cache.fonts.glyph_for(face, p);
+                        if pcjk == cjk {
+                            pfont.as_scaled(cache.fonts.scale_px(pfont, px)).kern(pid, id)
+                        } else {
+                            0.0
+                        }
+                    }
+                    None => 0.0,
+                };
+                kern + scaled.h_advance(id)
             })
         })
     }
@@ -1287,34 +1320,37 @@ impl<'a> Ui<'a> {
             0.0
         } else if active {
             let limit = (text_max_w - 4.0).max(4.0);
-            let mut start_byte = 0;
-            if self.measure(Face::Medium, size, &clean_value) > limit {
-                for (idx, _) in clean_value.char_indices() {
-                    start_byte = idx;
-                    if self.measure(Face::Medium, size, &clean_value[start_byte..]) <= limit {
-                        break;
+            crate::i18n_zh::untranslated(|| {
+                let mut start_byte = 0;
+                if self.measure(Face::Medium, size, &clean_value) > limit {
+                    for (idx, _) in clean_value.char_indices() {
+                        start_byte = idx;
+                        if self.measure(Face::Medium, size, &clean_value[start_byte..]) <= limit {
+                            break;
+                        }
                     }
                 }
-            }
-            let suffix = &clean_value[start_byte..];
-            self.text(
-                Face::Medium,
-                size,
-                x + pad,
-                text_y,
-                theme.text_primary,
-                suffix,
-            )
+                self.text(
+                    Face::Medium,
+                    size,
+                    x + pad,
+                    text_y,
+                    theme.text_primary,
+                    &clean_value[start_byte..],
+                )
+            })
         } else {
-            self.text_clipped(
-                Face::Medium,
-                size,
-                x + pad,
-                text_y,
-                text_max_w,
-                theme.text_primary,
-                &clean_value,
-            )
+            crate::i18n_zh::untranslated(|| {
+                self.text_clipped(
+                    Face::Medium,
+                    size,
+                    x + pad,
+                    text_y,
+                    text_max_w,
+                    theme.text_primary,
+                    &clean_value,
+                )
+            })
         };
         if active {
             let blink_on = std::time::SystemTime::now()
@@ -1337,19 +1373,22 @@ impl<'a> Ui<'a> {
     // ---- text ----
     /// The advance of `text` in dp.
     pub fn measure(&self, face: Face, size: f32, text: &str) -> f32 {
+        let text = crate::i18n_zh::tr(text);
+        let text: &str = &text;
         let px = (size * self.density * 4.0).round() / 4.0;
         with_cache(self.atlas, |c| {
-            let font = c.fonts.face(face);
-            let scaled = font.as_scaled(c.fonts.scale(face, px));
-            let mut w = 0.0;
-            let mut prev = None;
+            let mut w = 0.0f32;
+            let mut prev: Option<(bool, ab_glyph::GlyphId)> = None;
             for ch in text.chars() {
-                let id = font.glyph_id(ch);
-                if let Some(p) = prev {
-                    w += scaled.kern(p, id);
+                let (font, id, cjk) = c.fonts.glyph_for(face, ch);
+                let scaled = font.as_scaled(c.fonts.scale_px(font, px));
+                if let Some((pcjk, p)) = prev {
+                    if pcjk == cjk {
+                        w += scaled.kern(p, id);
+                    }
                 }
                 w += scaled.h_advance(id);
-                prev = Some(id);
+                prev = Some((cjk, id));
             }
             w / self.density
         })
@@ -1367,6 +1406,8 @@ impl<'a> Ui<'a> {
         color: u32,
         text: &str,
     ) -> f32 {
+        let text = crate::i18n_zh::tr(text);
+        let text: &str = &text;
         let px = (size * self.density * 4.0).round() / 4.0;
         let real = color >> 24 != 0;
         let (x0, y0) = (self.px_x(x), self.px_y(y));
@@ -1386,23 +1427,26 @@ impl<'a> Ui<'a> {
             };
             let baseline = y0 + ((box_px - (ascent - descent)) / 2.0 + ascent).round();
             let mut pen = x0;
-            let mut prev = None;
+            let mut prev: Option<(bool, ab_glyph::GlyphId)> = None;
             for ch in text.chars() {
-                let (id, advance, kern) = {
-                    let font = c.fonts.face(face);
-                    let id = font.glyph_id(ch);
-                    let f = font.as_scaled(scale);
-                    (id, f.h_advance(id), prev.map_or(0.0, |p| f.kern(p, id)))
+                let (id, advance, kern, cjk) = {
+                    let (font, id, cjk) = c.fonts.glyph_for(face, ch);
+                    let f = font.as_scaled(c.fonts.scale_px(font, px));
+                    let kern = match prev {
+                        Some((pcjk, p)) if pcjk == cjk => f.kern(p, id),
+                        _ => 0.0,
+                    };
+                    (id, f.h_advance(id), kern, cjk)
                 };
                 pen += kern;
                 if real && !ch.is_whitespace() {
-                    let g = c.glyph(atlas, face, id, px);
+                    let g = c.glyph(atlas, face, id, px, cjk);
                     if let Some(rect) = g.rect {
                         quads.push(((pen + g.left).round(), baseline + g.top, rect));
                     }
                 }
                 pen += advance;
-                prev = Some(id);
+                prev = Some((cjk, id));
             }
             (pen - x0) / density
         });
@@ -2700,7 +2744,7 @@ mod tests {
             let glyph = cache.fonts.face(Face::Regular).glyph_id('A');
             assert!(
                 cache
-                    .glyph(&atlas, Face::Regular, glyph, 16.0)
+                    .glyph(&atlas, Face::Regular, glyph, 16.0, false)
                     .rect
                     .is_some()
             );

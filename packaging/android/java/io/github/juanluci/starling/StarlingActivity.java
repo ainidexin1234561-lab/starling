@@ -190,7 +190,7 @@ public class StarlingActivity extends NativeActivity {
                 Uri uri = Uri.parse("content://" + getPackageName() + ".updates/diagnostics/" + name);
                 Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip");
                 send.putExtra(Intent.EXTRA_STREAM, uri);
-                send.setClipData(ClipData.newRawUri("diagnostic report", uri));
+                send.setClipData(ClipData.newRawUri("诊断报告", uri));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try { startActivity(Intent.createChooser(send, null)); }
                 catch (ActivityNotFoundException e) { android.util.Log.w("starling", "No report sharing activity", e); }
@@ -580,7 +580,7 @@ public class StarlingActivity extends NativeActivity {
 
     /** Android's permission for each of build.json's (native_mod_permissions.py), and its words. */
     private static final String[][] MOD_PERMISSION_NAMES = {
-        {"microphone", Manifest.permission.RECORD_AUDIO, "the microphone"},
+        {"microphone", Manifest.permission.RECORD_AUDIO, "麦克风"},
     };
 
     /** Asked once a run, on the first frame (firstFrame may come twice). */
@@ -610,23 +610,23 @@ public class StarlingActivity extends NativeActivity {
             if (said.length() > 0) {
                 said.append('\n');
             }
-            said.append(modNames(mods)).append(mods.size() == 1 ? " wants " : " want ")
-                    .append(known[2]).append('.');
+            said.append(modNames(mods)).append(" 想要使用 ")
+                    .append(known[2]).append('。');
         }
         if (missing.isEmpty()) {
             return;
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("A native mod needs a permission")
-                .setMessage(said + "\n\nAndroid asks you next. You can change it later in the "
-                        + "app's settings.")
-                .setPositiveButton("Continue", new DialogInterface.OnClickListener() {
+                .setTitle("原生模组需要一项权限")
+                .setMessage(said + "\n\n接下来 Android 会向你询问。之后可以在应用的 "
+                        + "设置中更改。")
+                .setPositiveButton("继续", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         requestPermissions(missing.toArray(new String[0]), MOD_PERMISSIONS);
                     }
                 })
-                .setNegativeButton("Not now", new DialogInterface.OnClickListener() {
+                .setNegativeButton("暂不", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         NativeMods.declinePermissions(modBuild);
@@ -672,7 +672,7 @@ public class StarlingActivity extends NativeActivity {
         frame.setPadding(side, 0, side, 0);
         frame.addView(address);
 
-        String warning = "WE TAKE NO RESPONSIBILITY FOR OTHER BUILD SERVERS";
+        String warning = "我们对其他构建服务器不承担任何责任";
         SpannableStringBuilder message = new SpannableStringBuilder(warning);
         message.setSpan(new ForegroundColorSpan(0xFFFF5252), 0, warning.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
@@ -680,15 +680,15 @@ public class StarlingActivity extends NativeActivity {
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         message.setSpan(new StyleSpan(Typeface.BOLD), 0, warning.length(),
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        message.append("\n\nThe game another server sends back runs inside Starling with full "
-                + "access, including your worlds and your signed-in account. Only use a server you "
-                + "run yourself or fully trust. Your native mods are the only files sent to it.");
+        message.append("\n\n其他服务器返回的游戏会在 Starling 内运行，并拥有完全访问权限，"
+                + "包括你的世界和已登录的账户。请只使用你自行运行或完全信任的服务器。"
+                + "发送给它的只有你的原生模组文件。");
 
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Build server")
+                .setTitle("构建服务器")
                 .setMessage(message)
                 .setView(frame)
-                .setPositiveButton("Use this server", new DialogInterface.OnClickListener() {
+                .setPositiveButton("使用此服务器", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         String typed = address.getText().toString();
@@ -696,18 +696,18 @@ public class StarlingActivity extends NativeActivity {
                             NativeMods.chooseBuildServer(StarlingActivity.this, typed);
                         } else {
                             Toast.makeText(StarlingActivity.this,
-                                    "That is not an https:// address. Nothing changed.",
+                                    "这不是 https:// 地址，未做任何更改。",
                                     Toast.LENGTH_LONG).show();
                         }
                     }
                 })
-                .setNeutralButton("Use Starling's", new DialogInterface.OnClickListener() {
+                .setNeutralButton("使用 Starling 的", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
                         NativeMods.chooseBuildServer(StarlingActivity.this, null);
                     }
                 })
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton("取消", null)
                 .show();
     }
 
@@ -717,7 +717,7 @@ public class StarlingActivity extends NativeActivity {
         for (int i = 0; i < ids.size(); i++) {
             String id = ids.get(i);
             if (i > 0) {
-                names.append(i == ids.size() - 1 ? " and " : ", ");
+                names.append(i == ids.size() - 1 ? " 和 " : "、");
             }
             names.append(id.isEmpty() ? id : Character.toUpperCase(id.charAt(0)) + id.substring(1));
         }

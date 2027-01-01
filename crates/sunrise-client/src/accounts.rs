@@ -510,7 +510,7 @@ pub fn sign_in() {
     // Asked for now, while the game is in front: Android refuses it from the background.
     let working = KeepWorking::new(
         &format!("sign-in-{generation}"),
-        "Waiting for your Microsoft sign-in",
+        "正在等待你的 Microsoft 登录",
     );
     std::thread::spawn(move || {
         let _working = working;
@@ -583,7 +583,7 @@ pub fn download_files() {
         s.files = Files::Checking;
         s.files_cancel = Some(cancel.clone());
     }
-    let working = KeepWorking::new("files", "Downloading the game files");
+    let working = KeepWorking::new("files", "正在下载游戏文件");
     std::thread::spawn(move || {
         let _working = working;
         let started = std::time::Instant::now();

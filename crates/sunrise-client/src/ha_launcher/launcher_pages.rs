@@ -7363,14 +7363,32 @@ fn wrap_text_lines(ui: &Ui, face: Face, size: f32, text: &str, max_w: f32) -> Ve
             } else {
                 format!("{current} {word}")
             };
-            if ui.measure(face, size, &candidate) <= max_w || current.is_empty() {
+            if ui.measure(face, size, &candidate) <= max_w {
                 current = candidate;
             } else {
-                lines.push(current);
-                current = word.to_owned();
-            }
-            if lines.len() >= 16 {
-                break;
+                if !current.is_empty() {
+                    lines.push(std::mem::take(&mut current));
+                    if lines.len() >= 16 {
+                        break;
+                    }
+                }
+                // 单词/中文整句比整行还宽时，按字符切分（中文没有空格，必须走这里）。
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let mut next = chunk.clone();
+                    next.push(ch);
+                    if !chunk.is_empty() && ui.measure(face, size, &next) > max_w {
+                        lines.push(std::mem::take(&mut chunk));
+                        if lines.len() >= 16 {
+                            break;
+                        }
+                    }
+                    chunk.push(ch);
+                }
+                current = chunk;
+                if lines.len() >= 16 {
+                    break;
+                }
             }
         }
         if !current.is_empty() && lines.len() < 16 {

@@ -139,9 +139,9 @@ fn picture_in(dir: &Path) -> Option<Result<(u32, u32, Vec<u8>), String>> {
     })?;
     let name = entry.file_name().to_string_lossy().into_owned();
     let decoded = fs::read(entry.path())
-        .map_err(|e| format!("could not read {name}: {e}"))
+        .map_err(|e| format!("无法读取 {name}：{e}"))
         .and_then(|bytes| {
-            crate::hud::decode_bytes(&bytes).map_err(|_| format!("{name} is not a PNG"))
+            crate::hud::decode_bytes(&bytes).map_err(|_| format!("{name} 不是 PNG"))
         });
     let _ = fs::remove_file(entry.path());
     Some(decoded)
@@ -181,10 +181,10 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
     if sunrise_mod_package::horizon::holds(path) {
         let adopted = path.with_extension("adopted.smod");
         let result = fs::copy(path, &adopted)
-            .map_err(|e| format!("could not import {name}: {e}"))
+            .map_err(|e| format!("无法导入 {name}：{e}"))
             .and_then(|_| {
                 sunrise_mod_package::horizon::adopt(&adopted)
-                    .map_err(|e| format!("could not import {name}: {e}"))
+                    .map_err(|e| format!("无法导入 {name}：{e}"))
             })
             .and_then(|()| {
                 let stem = Path::new(name)
@@ -207,14 +207,14 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
     } else {
         safe_name(prefix.trim_end_matches('/'))
     };
-    let fail = |e: io::Error| format!("could not import {name}: {e}");
+    let fail = |e: io::Error| format!("无法导入 {name}：{e}");
     let mut made = None;
     let message = match kind {
         Kind::ResourcePack | Kind::DataPack | Kind::ShaderPack => {
             let (folder, what) = match kind {
-                Kind::ResourcePack => ("resourcepacks", "Resource pack"),
-                Kind::DataPack => ("datapacks", "Data pack"),
-                _ => ("shaderpacks", "Shader pack"),
+                Kind::ResourcePack => ("resourcepacks", "资源包"),
+                Kind::DataPack => ("datapacks", "数据包"),
+                _ => ("shaderpacks", "光影包"),
             };
             let dir = places.game.join(folder);
             fs::create_dir_all(&dir).map_err(fail)?;
@@ -226,18 +226,18 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
                 extract_into(path, &prefix, &unique(&dir, &title, ""), &[]).map_err(fail)?;
             }
             let turn_on = match kind {
-                Kind::ResourcePack => "turn it on in Options > Resource Packs",
-                Kind::DataPack => "pick it in Create New World > More > Data Packs",
-                _ => "pick it in Video Settings > Shader Pack",
+                Kind::ResourcePack => "请在「选项 > 资源包」中启用它",
+                Kind::DataPack => "请在「创建新世界 > 更多 > 数据包」中选择它",
+                _ => "请在「视频设置 > 光影包」中选择它",
             };
-            format!("{what} \"{title}\" added: {turn_on}")
+            format!("{what}“{title}”已添加：{turn_on}")
         }
         Kind::World => {
             let dir = places.game.join("saves");
             fs::create_dir_all(&dir).map_err(fail)?;
             extract_into(path, &prefix, &unique(&dir, &title, ""), &["session.lock"])
                 .map_err(fail)?;
-            format!("World \"{title}\" added to Singleplayer")
+            format!("世界“{title}”已添加到单人游戏")
         }
         Kind::Mod => {
             let dir = places.game.join("sunrise-mods");
@@ -248,24 +248,24 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
                 extract_into(path, &prefix, &unique(&dir, &title, ""), &[]).map_err(fail)?;
             }
             format!(
-                "Mod \"{title}\" added: turn it on in Options > Mods, or, if it adds blocks or items, pick it for a new world in Create New World > More > Mods & Data Packs"
+                "模组“{title}”已添加：请在「选项 > 模组」中启用；若它添加了方块或物品，请在「创建新世界 > 更多 > 模组与数据包」中为新世界选择它"
             )
         }
         Kind::NativeMod => {
             // Either format: the registry's `sunrise-native.json` bundle or a flat package.
             let bundle = sunrise_mod_package::index::native::Bundle::read(path)
-                .map_err(|e| format!("{name} can't be added: {e}"))?;
+                .map_err(|e| format!("{name} 无法添加：{e}"))?;
             let id = bundle.manifest.id.clone();
             let dir = places.game.join("sunrise-native-mods");
             fs::create_dir_all(&dir).map_err(fail)?;
             copy_file(path, &dir.join(format!("{id}.hnmod"))).map_err(fail)?;
-            format!("Native mod \"{id}\" added: compile it in Options > Mods")
+            format!("原生模组“{id}”已添加：请在「选项 > 模组」中编译它")
         }
         Kind::GpuDriver => {
             let driver = crate::gpu_drivers::install_from_zip(path, &title)
-                .map_err(|e| format!("{name} can't be added: {e}"))?;
+                .map_err(|e| format!("{name} 无法添加：{e}"))?;
             format!(
-                "GPU driver \"{}\" added: pick it in Video Settings > GPU Drivers",
+                "GPU 驱动“{}”已添加：请在「视频设置 > GPU 驱动」中选择它",
                 driver.meta.name
             )
         }
@@ -273,40 +273,38 @@ pub fn install(path: &Path, name: &str, places: &Places) -> Result<Installed, St
         Kind::Skin => {
             // The file as it came: the game lays out a legacy 64x32 one when it reads it.
             let bytes = fs::read(path).map_err(fail)?;
-            crate::own_skin::decode(&bytes).map_err(|e| format!("{name} is not a skin: {e}"))?;
+            crate::own_skin::decode(&bytes).map_err(|e| format!("{name} 不是皮肤：{e}"))?;
             let dir = places.game.join(crate::own_skin::DIR);
             fs::create_dir_all(&dir).map_err(fail)?;
             let to = unique(&dir, &title, ".png");
             copy_file(path, &to).map_err(fail)?;
             made = Some(to);
-            format!("Skin \"{title}\" added and put on")
+            format!("皮肤“{title}”已添加并穿戴")
         }
         Kind::Controls => {
             let bytes = fs::read(path).map_err(fail)?;
             let layout = crate::android_controls::foreign::convert(&bytes, &stem)
-                .map_err(|e| format!("{name} can't be added: {e}"))?;
+                .map_err(|e| format!("{name} 无法添加：{e}"))?;
             let (to, preset) = layout.save(&places.game).map_err(fail)?;
             made = Some(to);
             let left = match layout.left_out {
                 0 => String::new(),
-                1 => " (1 button the game has no match for was left out)".into(),
-                n => format!(" ({n} buttons the game has no match for were left out)"),
+                1 => "（遗漏了 1 个游戏无法匹配的按键）".into(),
+                n => format!("（遗漏了 {n} 个游戏无法匹配的按键）"),
             };
             format!(
-                "{} layout \"{preset}\" is in use{left}: the touch controls' presets keep the others",
+                "{} 布局“{preset}”已启用{left}：触控预设中仍保留其他预设",
                 layout.source.name()
             )
         }
         Kind::Bedrock => {
             return Err(format!(
-                "{name} is Bedrock Edition content: this game plays Java Edition packs, worlds and mods"
+                "{name} 是基岩版内容：本游戏只支持 Java 版的资源包、世界和模组"
             ));
         }
         Kind::Unknown => {
             return Err(format!(
-                "the game does not know what {name} is: it takes resource packs, shader packs, \
-                 worlds, mods and GPU drivers as .zip or .starling, skins as .png, and Zalith \
-                 Launcher 2 or MojoLauncher touch layouts as .json"
+                "游戏无法识别 {name} 是什么：支持 .zip 或 .starling 的整合包/资源包/光影包/世界/模组/GPU 驱动、.png 的皮肤，以及 Zalith Launcher 2 或 MojoLauncher 的 .json 触控布局"
             ));
         }
     };
@@ -325,11 +323,10 @@ const HORIZON_RESOURCES: &str = "horizon-resources.json";
 /// What the player reads once [`install_resources`] took a zip: `older` when an older preparer made them.
 fn resources_message(older: bool) -> String {
     if older {
-        "Minecraft resources from an older Starling imported: the game prepares them again at its \
-         next start, taking their sounds and languages instead of downloading them"
+        "这是旧版 Starling 的 Minecraft 资源，已导入：游戏会在下次启动时重新准备，并直接沿用其中的声音与语言文件而不再下载"
             .to_owned()
     } else {
-        "Minecraft resources imported".to_owned()
+        "Minecraft 资源已导入".to_owned()
     }
 }
 
@@ -349,7 +346,7 @@ fn install_resources(path: &Path, prefix: &str, resources: &Path) -> Result<bool
     let staged = sibling(resources, ".new");
     let _ = fs::remove_dir_all(&staged);
     extract_into(path, prefix, &staged, &[])
-        .map_err(|e| format!("could not unpack the resources: {e}"))?;
+        .map_err(|e| format!("无法解包资源：{e}"))?;
     let older = !staged.join("sunrise-resources.json").is_file()
         && staged.join(HORIZON_RESOURCES).is_file();
     if older
@@ -359,7 +356,7 @@ fn install_resources(path: &Path, prefix: &str, resources: &Path) -> Result<bool
         )
     {
         let _ = fs::remove_dir_all(&staged);
-        return Err(format!("could not take the resources: {e}"));
+        return Err(format!("无法获取资源：{e}"));
     }
     let manifest: serde_json::Value = fs::read(staged.join("sunrise-resources.json"))
         .ok()
@@ -369,19 +366,19 @@ fn install_resources(path: &Path, prefix: &str, resources: &Path) -> Result<bool
     if manifest["data_version"].as_i64() != Some(wanted) {
         let _ = fs::remove_dir_all(&staged);
         return Err(format!(
-            "these resources are for another Minecraft version (data version {}, Sunrise needs {wanted})",
+            "这些资源属于另一个 Minecraft 版本（数据版本 {}，Sunrise 需要 {wanted}）",
             manifest["data_version"]
         ));
     }
     let old = sibling(resources, ".old");
     let _ = fs::remove_dir_all(&old);
     if resources.exists() {
-        fs::rename(resources, &old).map_err(|e| format!("could not replace the resources: {e}"))?;
+        fs::rename(resources, &old).map_err(|e| format!("无法替换资源：{e}"))?;
     }
     if let Err(e) = fs::rename(&staged, resources) {
         // Put the old ones back.
         let _ = fs::rename(&old, resources);
-        return Err(format!("could not replace the resources: {e}"));
+        return Err(format!("无法替换资源：{e}"));
     }
     let _ = fs::remove_dir_all(&old);
     Ok(older)
@@ -406,7 +403,7 @@ fn safe_name(name: &str) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').to_owned();
     if cleaned.is_empty() {
-        "Imported".to_owned()
+        "导入文件".to_owned()
     } else {
         cleaned
     }
