@@ -2440,8 +2440,8 @@ impl crate::game::ClientGame<'_> {
         let label = |name: &str| {
             builds.iter().find(|b| b.name == name).map_or_else(
                 || match (name.starts_with(COMPILED), came_from(name)) {
-                    (true, Some(host)) => format!("your native mods (from {host})"),
-                    (true, None) => "your native mods".to_owned(),
+                    (true, Some(host)) => format!("你的原生模组（来自 {host}）"),
+                    (true, None) => "你的原生模组".to_owned(),
                     (false, _) => name.to_owned(),
                 },
                 |b| mods_label(&b.mods),
@@ -2455,7 +2455,7 @@ impl crate::game::ClientGame<'_> {
         // Said in red, above the rest.
         let mut danger = None;
         let (title, body) = match &stage {
-            Stage::Loading => ("Native mods".to_owned(), "Looking for builds...".to_owned()),
+            Stage::Loading => ("原生模组".to_owned(), "正在查找构建...".to_owned()),
             Stage::List => {
                 for b in builds.iter().take(SHOWN) {
                     let text = if current.as_deref() == Some(&b.name) {
@@ -2473,23 +2473,23 @@ impl crate::game::ClientGame<'_> {
                     format!("编译将使用另一个构建服务器：{host}。我们对其不承担责任。")
                 });
                 let playing = match now {
-                    Some(n) => format!("This game has {}. ", label(&n)),
+                    Some(n) => format!("这个游戏包含{}。", label(&n)),
                     None => String::new(),
                 };
                 let found = if builds.is_empty() {
-                    "No builds for this version yet."
+                    "此版本尚无构建。"
                 } else {
-                    "Each is this version's game with those mods compiled in."
+                    "每一个都是编译了这些模组的此版本游戏。"
                 };
                 (
-                    "Native mods".to_owned(),
+                    "原生模组".to_owned(),
                     format!(
                         "{playing}{found} 原生模组拥有与游戏相同的完全权限。要添加模组，请用 Starling 打开其 .hnmod 文件，并在对应行按下“编译”。"
                     ),
                 )
             }
             Stage::Downloading(name) => (
-                format!("Downloading {}", label(name)),
+                format!("正在下载{}", label(name)),
                 format!(
                     "{:.0} of {:.0} MB",
                     done as f64 / 1e6,
@@ -2501,9 +2501,9 @@ impl crate::game::ClientGame<'_> {
                 danger = came_from(name).map(|host| {
                     format!("This build came from {host}, not from Starling's server.")
                 });
-                let mut body = "It plays from the next start. If it closes before it shows, \
-                                Starling starts without it the time after."
-                    .to_owned();
+                let mut body =
+                    "下次启动游戏时生效。如果它在显示之前就关闭，Starling 会在再下一次启动时不加载它。"
+                        .to_owned();
                 if name == NATIVE_LIBS && !left_out.is_empty() {
                     // Each mod's first line (a compiler's error goes on for many).
                     let firsts: Vec<&str> = left_out
@@ -2511,15 +2511,15 @@ impl crate::game::ClientGame<'_> {
                         .map(|l| l.lines().next().unwrap_or(l))
                         .collect();
                     body.push_str(&format!(
-                        " Left out, as they didn't compile (the others play without them): {}",
-                        firsts.join("; ")
+                        " 以下模组未能编译，已跳过（其他模组可正常游玩）：{}",
+                        firsts.join("；")
                     ));
                 }
                 (
                     if name.starts_with(COMPILED) || name == NATIVE_LIBS {
-                        "Your native mods are ready".to_owned()
+                        "原生模组已就绪".to_owned()
                     } else {
-                        format!("{} is ready", label(name))
+                        format!("{} 已就绪", label(name))
                     },
                     body,
                 )
@@ -2529,7 +2529,7 @@ impl crate::game::ClientGame<'_> {
                 if self.client.native_builds.compile_failed && custom_host.is_none() {
                     acts.push((USE_GITHUB.into(), Act::CompileOnGithub));
                 }
-                ("Native mods".to_owned(), e.clone())
+                ("原生模组".to_owned(), e.clone())
             }
             Stage::Warn(id) => {
                 let github = custom_host
@@ -2554,14 +2554,13 @@ impl crate::game::ClientGame<'_> {
                     )
                 });
                 let on_github = if custom_host.is_none() {
-                    " Use GitHub compiles on GitHub's machines instead: it takes longer, and its \
-                     log is public."
+                    " 使用 GitHub 会在 GitHub 的机器上编译：耗时更长，且日志公开。"
                 } else {
                     ""
                 };
                 let server = custom_host.map_or_else(
-                    || "Starling's build server".to_owned(),
-                    |host| format!("the build server at {host}"),
+                    || "Starling 的构建服务器".to_owned(),
+                    |host| format!("位于 {host} 的构建服务器"),
                 );
                 // Compile v2 (`compile`): with Starling's own service and an APK that plays a
                 // library per mod, each comes from the mod store, built once for this game.
@@ -2575,7 +2574,7 @@ impl crate::game::ClientGame<'_> {
                     )
                 };
                 (
-                    format!("Compile {id}?"),
+                    format!("编译 {id}？"),
                     format!(
                         "原生模组拥有与游戏相同的完全权限：它可以在本机上执行游戏能做的任何操作，因此请只编译你信任的模组。{how} 如果游戏在显示画面之前关闭，Starling 下次启动时会跳过它。{on_github}"
                     ),

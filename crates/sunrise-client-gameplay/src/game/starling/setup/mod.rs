@@ -375,9 +375,9 @@ fn mb(bytes: u64) -> String {
 
 fn duration(seconds: u64) -> String {
     if seconds >= 3600 {
-        format!("{}h {:02}m", seconds / 3600, seconds / 60 % 60)
+        format!("{} 小时 {:02} 分", seconds / 3600, seconds / 60 % 60)
     } else {
-        format!("{}m {:02}s", seconds / 60, seconds % 60)
+        format!("{} 分 {:02} 秒", seconds / 60, seconds % 60)
     }
 }
 
@@ -387,14 +387,14 @@ fn transfer_details(
     elapsed: std::time::Duration,
     stalled: bool,
 ) -> String {
-    let mut details = format!("{} elapsed", duration(elapsed.as_secs()));
+    let mut details = format!("已耗时 {}", duration(elapsed.as_secs()));
     if stalled {
         details.push_str(" · 等待下一个文件完成");
     } else if received > 0 && elapsed.as_secs() >= 3 {
         let rate = received as f64 / elapsed.as_secs_f64();
         let remaining = duration((remaining as f64 / rate).ceil() as u64);
         details = format!(
-            "{:.2} MB/s avg · {details} · ~{remaining} left",
+            "{:.2} MB/s 平均 · {details} · 剩余约 {remaining}",
             rate / 1_000_000.0
         );
     }
@@ -463,7 +463,7 @@ fn texts(step: &Step) -> (&'static str, String, Option<String>) {
                     stalled,
                 );
                 format!(
-                    "{} of {} MB · {} of {} files\n{details}",
+                    "{} / {} MB · {} / {} 个文件\n{details}",
                     mb(progress.bytes),
                     mb(progress.bytes_total),
                     progress.files,
@@ -471,7 +471,7 @@ fn texts(step: &Step) -> (&'static str, String, Option<String>) {
                 )
             } else {
                 format!(
-                    "Checking existing files · {} of {}",
+                    "正在检查现有文件 · {} / {}",
                     progress.files, progress.files_total
                 )
             }),

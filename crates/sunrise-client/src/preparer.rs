@@ -87,7 +87,7 @@ fn home() -> PathBuf {
 /// own; `stage` follows it.
 pub fn start(resources: PathBuf) {
     let Some(runtime) = starling_account::java::android_runtime(std::env::consts::ARCH) else {
-        *shared() = Stage::Failed("On 32-bit x86, import prepared resources as a .starling file. An Android x86 Java 25 runtime is not available.".into());
+        *shared() = Stage::Failed("在 32 位 x86 上，请导入已准备好的 .starling 资源文件。Android x86 暂无 Java 25 运行时。".into());
         return;
     };
     let started = Instant::now();
@@ -131,15 +131,14 @@ pub fn start(resources: PathBuf) {
 
 fn run(resources: &Path, started: Instant) -> Result<(), String> {
     let runtime = starling_account::java::android_runtime(std::env::consts::ARCH)
-        .ok_or("No Java runtime is available for this architecture.")?;
-    let server_jar = crate::accounts::server_jar()
-        .ok_or("The game files are not all there: download them again.")?;
-    let library = crate::platform::library_dir().ok_or("Starling cannot find its own files.")?;
+        .ok_or("当前架构没有可用的 Java 运行时。")?;
+    let server_jar = crate::accounts::server_jar().ok_or("游戏文件不完整：请重新下载。")?;
+    let library = crate::platform::library_dir().ok_or("Starling 找不到自己的文件。")?;
     let home = home();
     let kit = home.join("kit");
     unpack_kit(&kit)?;
     if !sunrise_prepare::exporters::available(&kit) {
-        return Err("The app's exporter bundle is missing, outdated or damaged. Install the current APK again.".into());
+        return Err("应用的导出器包缺失、过旧或已损坏，请重新安装当前 APK。".into());
     }
     let jre = home.join("jre25");
     starling_account::java::install(
@@ -181,7 +180,7 @@ fn run(resources: &Path, started: Instant) -> Result<(), String> {
     if let Some(limit) = sunrise_prepare::java::max_heap_mib() {
         log::info!("Sunrise: 32-bit preparation Java heap limit: {limit} MiB");
     }
-    *shared() = Stage::Preparing("Starting Java".into());
+    *shared() = Stage::Preparing("正在启动 Java".into());
     let made = sunrise_prepare::prepare(
         &sunrise_prepare::Options {
             root: kit.clone(),
@@ -202,10 +201,7 @@ fn run(resources: &Path, started: Instant) -> Result<(), String> {
     copy_sounds(&kit)?;
     let missing = sunrise_prepare::check(&kit, &made)?;
     if !missing.is_empty() {
-        return Err(format!(
-            "Prepared resources are incomplete: {}",
-            missing.join("; ")
-        ));
+        return Err(format!("准备好的资源不完整：{}", missing.join("; ")));
     }
     install::activate(&made, resources)?;
     // Bedrock's touch buttons, from Mojang too, so the first game already has them.
@@ -213,9 +209,9 @@ fn run(resources: &Path, started: Instant) -> Result<(), String> {
     // Preparation replaces the resource directory. Fetch the original control
     // overlay afterwards so the first game, not just a restart, receives it.
     crate::android_control_assets::fetch(resources, |done, total| {
-        *shared() = Stage::Preparing(format!("Control textures: {done}/{total}"));
+        *shared() = Stage::Preparing(format!("控制贴图：{done}/{total}"));
     })
-    .map_err(|e| format!("Control textures: {e}"))?;
+    .map_err(|e| format!("控制贴图：{e}"))?;
     // Everything the game reads is in the resources now: the runtime and the work files go.
     for done in [&jre, &kit.join(".local"), &temp] {
         let _ = std::fs::remove_dir_all(done);
@@ -295,7 +291,7 @@ fn add_sounds(resources: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn add_sounds(_: &Path) -> Result<(), String> {
-    Err("only a phone's setup prepares on the device".into())
+    Err("只有手机上的设置流程会在本机准备游戏文件".into())
 }
 
 /// The low-budget skin the setup draws the game's menus with while their own resources are not
@@ -374,7 +370,7 @@ fn crc32(bytes: &[u8]) -> u32 {
 /// The kit the app carries, over `dir` (its sources replaced, sunrise-prepare's work kept).
 fn unpack_kit(dir: &Path) -> Result<(), String> {
     let bytes = crate::platform::asset("prepare-kit.zip")
-        .ok_or("Starling's preparer is missing from the app: install it again.")?;
+        .ok_or("应用里缺少 Starling 的准备工作组件，请重新安装。")?;
     install::reset_kit_sources(dir)?;
     unpack(&bytes, dir)
 }

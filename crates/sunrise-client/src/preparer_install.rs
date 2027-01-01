@@ -13,7 +13,7 @@ pub(super) fn reset_kit_sources(dir: &Path) -> Result<(), String> {
                 } else {
                     fs::remove_file(&path)
                 };
-                result.map_err(|e| format!("Cannot refresh preparer sources: {e}"))?;
+                result.map_err(|e| format!("无法刷新准备器资源：{e}"))?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
@@ -26,39 +26,32 @@ pub(super) fn activate(made: &Path, destination: &Path) -> Result<(), String> {
     if made == destination {
         return Ok(());
     }
-    let parent = destination
-        .parent()
-        .ok_or("Resource folder has no parent")?;
+    let parent = destination.parent().ok_or("资源文件夹缺少上级目录")?;
     let name = destination
         .file_name()
-        .ok_or("Resource folder has no name")?
+        .ok_or("资源文件夹缺少名称")?
         .to_string_lossy();
     let backup = parent.join(format!(".{name}.starling-previous"));
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     // Recover a stop between moving the old folder and publishing the new one.
     if backup.exists() && !destination.exists() {
-        fs::rename(&backup, destination)
-            .map_err(|e| format!("Cannot restore previous resources: {e}"))?;
+        fs::rename(&backup, destination).map_err(|e| format!("无法恢复之前的资源：{e}"))?;
     }
     if backup.exists() {
-        fs::remove_dir_all(&backup)
-            .map_err(|e| format!("Cannot retire previous resource backup: {e}"))?;
+        fs::remove_dir_all(&backup).map_err(|e| format!("无法移除之前的资源备份：{e}"))?;
     }
     let previous = destination.exists();
     if previous {
-        fs::rename(destination, &backup)
-            .map_err(|e| format!("Cannot preserve previous resources: {e}"))?;
+        fs::rename(destination, &backup).map_err(|e| format!("无法保留之前的资源：{e}"))?;
     }
     if let Err(error) = fs::rename(made, destination) {
         if previous && let Err(restore) = fs::rename(&backup, destination) {
             return Err(format!(
-                "Cannot activate resources: {error}; previous resources remain at {} (restore failed: {restore})",
+                "无法启用新资源：{error}；之前的资源仍保留在 {}（恢复也失败了：{restore}）",
                 backup.display()
             ));
         }
-        return Err(format!(
-            "Cannot activate resources: {error}; previous resources preserved"
-        ));
+        return Err(format!("无法启用新资源：{error}；之前的资源已保留"));
     }
     if previous && let Err(error) = fs::remove_dir_all(&backup) {
         log::warn!("Resources installed; old resource backup could not be removed: {error}");

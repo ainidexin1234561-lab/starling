@@ -217,10 +217,11 @@ pub(crate) fn retrying_n<T>(
     attempt().map_err(|(Failure::Again(e) | Failure::Final(e))| e)
 }
 
-/// How many tries one candidate mirror gets: a mirror that does not work gives way quickly to
-/// the next one (or to the official host); the last candidate gets the full retry budget.
+/// How many tries one candidate gets: a mirror that refuses or cuts off gives way at once to the
+/// next one (or to the official host) instead of sleeping on a rate limit; the last candidate
+/// (the official URL) gets the full retry budget.
 pub(crate) fn candidate_tries(index: usize, total: usize) -> u32 {
-    if index + 1 >= total { TRIES } else { 2 }
+    if index + 1 >= total { TRIES } else { 1 }
 }
 
 /// `url`'s response, to read its body from; the error names the file, never more of the URL.
@@ -229,14 +230,14 @@ fn request(url: &str, name: &str) -> Result<Box<dyn Read + Send + Sync + 'static
         ureq::Error::Status(code, _) => {
             if may_pass(code) {
                 Failure::Again(format!(
-                    "Mojang's server refused {name} ({code}). Try again in a few minutes."
+                    "Mojang 服务器拒绝了 {name}（{code}）。请几分钟后重试。"
                 ))
             } else {
-                Failure::Final(format!("Mojang's server refused {name} ({code})."))
+                Failure::Final(format!("Mojang 服务器拒绝了 {name}（{code}）。"))
             }
         }
         ureq::Error::Transport(t) => Failure::Again(format!(
-            "Could not download {name} ({}). Check your internet connection.",
+            "无法下载 {name}（{}）。请检查网络连接。",
             crate::transport_detail(&t)
         )),
     })?;
@@ -244,11 +245,11 @@ fn request(url: &str, name: &str) -> Result<Box<dyn Read + Send + Sync + 'static
 }
 
 fn cut_off(name: &str) -> Failure {
-    Failure::Again(format!("The download of {name} was cut off."))
+    Failure::Again(format!("{name} 的下载中断了。"))
 }
 
 fn hash_differs(name: &str) -> String {
-    format!("{name} is not the file Mojang lists (its hash differs).")
+    format!("{name} 不是 Mojang 列出的文件（哈希不一致）。")
 }
 
 /// `url`'s body, which must hash to `sha1`; the error names the file, never more of the URL.
@@ -421,22 +422,27 @@ pub fn download_reusing(
             let data = fetch_checked(
                 &format!("{}/v1/packages/{sha1}/{v}.json", sources.meta),
                 sha1,
-                &format!("the {v} version file"),
+                &format!("{v} 版本文件"),
             )?;
             write_file(&manifest_path, &data)?;
             data
         }
     };
-    let json: Value = serde_json::from_slice(&manifest)
-        .map_err(|_| format!("The {v} version file is not valid JSON."))?;
+    let json: Value =
+        serde_json::from_slice(&manifest).map_err(|_| format!("{v} 版本文件不是有效的 JSON。"))?;
     let download = |key: &str, path: PathBuf, pinned: &str| -> Result<Item, String> {
+        let kind = match key {
+            "client" => "客户端",
+            "server" => "服务端",
+            _ => key,
+        };
         let d = &json["downloads"][key];
         let (Some(url), Some(sha1)) = (d["url"].as_str(), d["sha1"].as_str()) else {
-            return Err(format!("The {v} version file lists no {key} download."));
+            return Err(format!("{v} 版本文件未列出 {kind} 的下载地址。"));
         };
         if sha1 != pinned {
             return Err(format!(
-                "The {v} version file lists another {key} jar than Starling pins."
+                "{v} 版本文件列出的 {kind} jar 与 Starling 锁定的不一致。"
             ));
         }
         Ok(Item {
@@ -482,19 +488,19 @@ pub fn download_reusing(
             index["url"].as_str(),
             index["sha1"].as_str(),
         ) else {
-            return Err(format!("The {v} version file lists no asset index."));
+            return Err(format!("{v} 版本文件未列出资源索引。"));
         };
         let index_path = root.join("assets/indexes").join(format!("{id}.json"));
         let data = match std::fs::read(&index_path) {
             Ok(data) if sha1_hex(&data) == sha1 => data,
             _ => {
-                let data = fetch_checked(url, sha1, "the asset index")?;
+                let data = fetch_checked(url, sha1, "资源索引")?;
                 write_file(&index_path, &data)?;
                 data
             }
         };
         let objects: Value =
-            serde_json::from_slice(&data).map_err(|_| "The asset index is not valid JSON.")?;
+            serde_json::from_slice(&data).map_err(|_| "资源索引不是有效的 JSON。")?;
         for (name, object) in objects["objects"]
             .as_object()
             .into_iter()
@@ -608,7 +614,7 @@ fn fetch_all(
         return Err(e);
     }
     if cancelled() {
-        return Err("The download was cancelled.".into());
+        return Err("下载已取消。".into());
     }
     Ok(())
 }
