@@ -2193,7 +2193,7 @@ fn match_template(t: &Tpl, text: &str) -> Option<String> {
     let mut out = String::new();
     out.push_str(t.zh[0]);
     for (i, cap) in caps.iter().enumerate() {
-        out.push_str(cap);
+        out.push_str(exact(cap).unwrap_or(cap));
         out.push_str(t.zh[i + 1]);
     }
     Some(out)
